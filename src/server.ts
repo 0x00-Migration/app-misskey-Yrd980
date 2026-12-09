@@ -132,21 +132,12 @@ function start(name: string, args: string[], cwd?: string): ChildProcess {
 }
 
 function stopServices(): void {
-	if (postgresStarted) {
-		log('stopping PostgreSQL this instance started')
-		spawnSync(bin('pg_ctl'), ['stop', '-D', pgData, '-m', 'fast', '-w', '-t', '3'], {
-			env: serviceEnv(),
-			encoding: 'utf8',
-		})
-		postgresStarted = false
-	}
-	if (valkeyStarted) {
-		spawnSync(bin('valkey-cli'), ['-s', valkeySocket, 'shutdown', 'nosave'], {
-			env: serviceEnv(),
-			encoding: 'utf8',
-		})
-		valkeyStarted = false
-	}
+	// Do not run pg_ctl/valkey-cli shutdown here: the runtime ends the whole
+	// process group/PID namespace anyway, and a 3-second pg_ctl wait makes a
+	// page reload's backend restart miss the page's 10-second fetch window.
+	// PostgreSQL is crash-safe; the next start recovers from WAL.
+	postgresStarted = false
+	valkeyStarted = false
 	for (const child of children) {
 		if (child.exitCode == null && !child.killed) {
 			child.kill('SIGTERM')
