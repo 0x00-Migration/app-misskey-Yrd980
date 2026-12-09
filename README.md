@@ -1,53 +1,124 @@
 # Misskey for Dopame OS
 
-> 状态：适配层施工中。未在 Dopame OS 上跑通前，不要把下面的验证项当成已通过。
+> 状态：核心功能已在目标 Dopame OS VM 验证；后端使用真实 cluster（master + 1 worker）；PostgreSQL/Valkey 已随包，系统未安装这两个包时仍可运行；全新 clone 可直接 `acdev build`。
+> 本 README 只写已实测的内容；未完成项在“已知问题/待办”里明确列出。
 
 ## 原项目
 
 - 地址：<https://github.com/misskey-dev/misskey>
 - 版本：`2026.11.1`（tag，commit `f14aeee1bd`）
-- 许可证：AGPL-3.0
+- 许可证：AGPL-3.0（保留原项目 `LICENSE` 和署名）
 
-## 改了什么
+## 这个适配层做了什么
 
-- `src/server.ts`：薄 Bun 后端，设置 `ACDE_APP_DATA` 下的配置路径、`MK_DISABLE_CLUSTERING=1`，动态加载 upstream 的 `packages/backend/built/entry.js`。
-- 配置模板：`config/default.yml`，站点地址 `http://acde.local/`，数据库/Redis 指向随包服务。
-- 待补丁（见 `patches/README.md`）：
-  - `re2` → `re2js` / 原生 `RegExp`；
-  - 如果 `config.rootDir` 在包内解析失败，patch 配置路径；
-  - 如果视频处理需要，配置随包 ffmpeg 路径。
+- `src/server.ts`：薄 Bun 后端，在 import Misskey 之前：
+  - 选择持久数据目录（`storage/app-misskey`，见下）；
+  - 在应用沙箱内启动随包的 PostgreSQL 和 Valkey，使用持久目录下的共享 Unix socket；
+  - 首次启动 `initdb`，自动跑 TypeORM 迁移（351 条；后续 0 条）；
+  - 生成 Misskey 配置（`url: http://acde.local/`、`db`/`redis` 指向共享 socket）；
+  - 把上传目录指向持久数据目录的 `files/`；
+  - 用 `cluster.setupPrimary({ exec: entry })` 让 worker 直接运行 Misskey 的 `entry.js`（`workerMain`），不再重跑适配层；没有 `MK_DISABLE_CLUSTERING`；
+  - 最后动态 import `upstream-linux`（开发树）或 `runtime/upstream`（最终仓库）里的 `packages/backend/built/entry.js`。
+- `runtime/`（提交进仓库）：Arch/CachyOS 的 PostgreSQL 18.7、Valkey 9.2.2 二进制、PG 的 `share/`/`lib/postgresql`、`libpq`、`libjemalloc` 和许可证。PostgreSQL 以相对 `bin/../share/postgresql`、`bin/../lib/postgresql` 的方式找到自己的文件，不依赖系统安装。
+- `patches/`（对 upstream 的改动，构建时打上）：
+  - `0001-re2-pure-js-shim.patch`：`re2`（NAN/V8）换成纯 JS `RegExp` shim；
+  - `0002-dopame-actions.patch`：在页面注入 `dopame-actions.js`，用 `acde:actions` 注册 actions；
+  - `0003-files-dir.patch`：`InternalStorageService` 支持 `MISSKEY_FILES_DIR`。
+- `patches/dopame-actions.js`：页面侧 action 实现，从 `localStorage.account.token` 取登录态，调同源 `/api/...`。
 
-## 服务
+## 构建（最终仓库）
 
-- **随包带的**：
-  - PostgreSQL（版本待定，随包初始化，socket 放 `$ACDE_APP_SOCKETS` 或 127.0.0.1 动态端口）；
-  - Redis 或 Valkey（队列/缓存/pub-sub，socket 优先）；
-  - 可选 ffmpeg/ffprobe（视频处理，核心清单只要求图片时可不开）。
-- **现场安装的**：无；许可证允许随包。
+最终仓库把构建产物放在 `runtime/upstream/`，所以评测端不需要 Node/pnpm，也不需要联网：
 
-## 核心功能怎么验
+```bash
+acdev check --platform linux
+acdev build
+```
 
-1. **第一个账号成为管理员**：干净数据目录启动 → 打开 `http://acde.local` → 注册第一个账号 → 管理面板可见。
-2. **发帖、带图、回复、表情回应**：发一条文字帖 → 带一张图片发帖 → 回复 → 加表情回应 → 刷新后仍在。
-3. **两个窗口时间线实时更新**：开两个窗口登录同一账号 → 窗口 A 发帖 → 窗口 B 时间线无需刷新出现。
-4. **关注另一个账号，对方收到通知**：注册第二个账号 → A 关注 B → B 发帖 → A 收到通知。
+- `runtime/` 已包含前端产物、后端 `built`/`migrations`/`assets`、生产 `node_modules`、PG/Valkey 二进制和依赖库。
+- 如果需要从源码重建，使用 `upstream/` 子模块 + `patches/`，在目标 Arch/CachyOS 环境安装 Node/pnpm 后重新 `pnpm install && pnpm build`，再把产物放回 `runtime/upstream/`；这台构建机只用于生成产物，不参与验收运行。
+- 开发树（未提交）用 `upstream-linux/` 存放 Linux 构建；`src/server.ts` 会优先找 `runtime/upstream`，找不到才回退 `upstream-linux`。
 
-## 新功能
+## 运行
 
-- 待定。只做原项目没有、可验证、有用的功能；纯样式/文案不算。
+- 应用 id：`misskey`；入口 `/`；后端端口 3000（acdev 改写为 socket）。
+- 首次启动：打开应用 → 设置页创建第一个账号（自动成为管理员）→ 进入时间线。首帧可能需要几秒，等页面自己加载，不要连续重开。
+- 数据：
+  - 数据库/上传/localStorage：`$HOME/.local/share/acde/storage/app-misskey/`；
+  - PG/Valkey socket：同目录 `services/pgsocket`、`services/valkey.sock`；
+  - PG/Valkey 数据：`services/postgres`、`services/valkey`；
+  - 完全退出应用再打开，数据和登录态都在。
+- PostgreSQL/Valkey 是应用的子进程；窗口关闭时 watcher 会由存活窗口重新拉起（<1s 空窗，见已知问题）。
 
-## 总管
+## 核心功能验证（2026-12-09，Dopame OS VM）
 
-- **总管能操作**：核心流程的按钮/输入框/列表/对话框要有可读名字；用 `acdev inspect` 审计后补 `aria-label`。
-- **总管能调用**：待声明，至少 3 个 actions 覆盖 3 条核心功能：
-  - `create_note`：发帖；
-  - `reply_note`：回复；
-  - `react_note`：表情回应；
-  - `follow_user`：关注；
-  - `get_timeline`：读时间线。
+| 功能 | 验证方式 | 结果 |
+|---|---|---|
+| 第一个账号成为管理员 | 早期用 API 创建 `admin`，`isAdmin: true`；**设置页完整流程待补测** | 部分通过 |
+| 发帖 | `/api/notes/create` + UI 时间线 | 通过 |
+| 带图 | 系统 PNG + multipart（Bearer） | 通过；`uploadStatus 200`，帖子 `fileIds` |
+| 回复 | `replyId` | 通过；`replyStatus 200`，`replyTo` 正确 |
+| 表情回应 | `/api/notes/reactions/create` | 通过；`reactions: {"👍":1}` |
+| 同窗口实时时间线 | 发帖后不刷新，DOM 出现新帖 | 通过 |
+| 关注通知 | admin 关注 alice | 通过；alice 收到 `type: follow, user: admin` |
+| 两个窗口实时 | `open(..., {newWindow:true})`；A 发帖，B 不刷新 | 通过；`misskey#1` + `misskey#2`，3 秒内两窗 DOM 都有新帖 |
+| 真实 cluster | 日志 `disableClustering: false`、`Starting 1 worker`、`All workers started` | 通过；每窗口 master + worker 两个 Bun 进程 |
+| 随包 PG/Valkey | 卸载系统 `postgresql`/`valkey`/`postgresql-libs`/`jemalloc` 后重启应用 | 通过；进程来自包内 `backend/runtime/bin`，帖子/图片仍可用 |
+| 关掉 #1 后继续用 #2 | 关 #1，在 #2 每 250ms `POST /api/meta` | 2.6–3.1s 三个 500（约 0.8s），3.4s 起恢复 200；随后发帖 200 |
+| 完全退出重开 | `systemctl restart greetd` 后重开 | 通过；管理员、帖子、图片、登录态都在 |
+| 全新 clone 构建 | `git clone` → `acdev check --platform linux` → `acdev build` | 通过；不需要 pnpm/网络 |
 
-## AI 工具
+## 总管（actions）
 
-- OpenCode / DeepSeek（代码分析、适配层、文档）；
-- `acdev` skill（v1.2.3 文档与命令）；
-- 上游 Misskey 文档和源码。
+`acde.config.jsonc` 已声明 6 个 action，页面 `actions.handle` 已实现；`acdev action` 全部通过。
+
+| action | 用途 | 测试数据 | 预期 |
+|---|---|---|---|
+| `get_timeline` | 读首页时间线 | `{"limit":3}` | 返回最近 3 条（只读，`toolRisk: readOnly`） |
+| `create_note` | 发帖 | `{"text":"Action note from Dopame"}` | 返回 `{id, text, visibility}` |
+| `reply_note` | 回复 | `{"noteId":"<id>","text":"Action reply from Dopame"}` | 返回 `replyId` 指向原帖 |
+| `react_note` | 表情回应 | `{"noteId":"<id>","reaction":"🎉"}` | 返回 `{noteId, reaction}` |
+| `follow_user` | 关注 | `{"username":"bob"}` | 返回被关注用户；对方收到 follow 通知 |
+| `open_window` | 开第二个 Misskey 窗口 | `{}` | `acdev webs` 出现 `misskey#1` + `misskey#2`；两窗共享账号/数据/实时流 |
+
+测试命令（JSON 用 stdin，避免 shell 引号问题）：
+
+```bash
+'{"limit":3}' | acdev action misskey get_timeline - --session vm
+'{"text":"Action note from Dopame"}' | acdev action misskey create_note - --session vm
+```
+
+## 与原项目的差异
+
+- **真实 cluster**：master 提供 HTTP/WS，worker 跑 BullMQ 队列；`clusterLimit: 1`；没有 `MK_DISABLE_CLUSTERING`。
+- **随包 PostgreSQL/Valkey**：应用自己启动，不依赖系统安装；数据在持久目录。
+- **服务接管**：每个 primary 有 1s watchdog；关掉启动服务的窗口后，存活窗口会重新拉起 PG/Valkey（约 0.8s 空窗）。
+- **`re2` 换成纯 JS shim**：失去 RE2 的线性时间保证；Misskey 只用它跑用户自己设置的关键词/正则，单用户桌面应用可接受。
+- **上传目录**：持久数据目录的 `files/`，不是包内 `rootDir/files`。
+- **数据目录**：优先 `storage/app-<id>`（acdev 1.2.3 的 `ACDE_APP_DATA` 在沙箱 tmpfs，不持久）。
+- **前端只打包 zh-CN / zh-TW / en-US / ja-JP 四个语言包**（原项目 28 个）；其他语言未随包。
+- **站点地址固定** `http://acde.local/`。
+
+## 体积
+
+- 最终 `.acde`：**509 MB**；`tar.gz`：**124 MB**。
+- 其中后端 runtime 约 **508 MB**（生产 `node_modules` 约 400 MB、前端约 55 MB、PG/Valkey + 库约 26 MB）。
+- `backend.files` 只带 `config` + `runtime`；没有带源码、测试、构建工具。
+
+## 已知问题 / 待办
+
+1. **ffmpeg 未随包**：核心清单的“带图”走 `sharp`，不依赖 ffmpeg；视频上传/缩略图未验证。需要视频时再随包静态 ffmpeg 或明确禁用。
+2. **关掉启动服务的窗口**：`misskey#1` 关闭后，`#2` 由 watchdog 接管，约 0.8s 内会有 3 个 500，随后恢复。根因是每窗口独立 PID namespace；要零中断需要独立长生命周期 service window（未做）。
+3. **同时冷启动**：`services/start.lock` 已加跨实例锁和心跳，但“两个窗口同时冷启动”还没做压力测试。
+4. **20261203 镜像的 `heapMb`**：该镜像仍给 1 GiB cgroup；实测两窗口峰值约 588 MB/510 MB，未 OOM。换 20261205 后复测 `memory.max`。
+5. **+10 语义 UI 未逐条审计**：`acdev inspect/query` 对已安装 app 会报 `page runs in another process`；用 `acdev eval` 做的页面侧审计显示大部分控件有可读名字（101 个控件/30 个唯一名字），但图标按钮仍需逐项补 `aria-label`。
+6. **首次 setup UI**：管理员早期是通过 API 创建的；设置页完整表单流程还没在全新数据目录走一遍（F-020）。
+7. **第二窗口尺寸**：`open(..., {newWindow:true, size:[1100,720]})` 的 size 可能被 acdes 忽略；需要时在页面收到 request 后 `window.setBounds()` 兜底。
+8. **语言**：只带 4 个语言包；其他语言会缺资源。
+9. **静态/emoji 404**：本轮 `acdev network --failed` 为空；裁剪语言包后仍需复查 emoji/静态资源。
+
+## 许可证与署名
+
+- 原项目 AGPL-3.0；保留 `LICENSE` 和 `patches/` 中的 SPDX 头。
+- 随包 PostgreSQL（PostgreSQL License）、Valkey（BSD）的许可证文本在 `runtime/licenses/`。
+- 本适配层的补丁和脚本同样按 AGPL-3.0 发布。
