@@ -1,0 +1,191 @@
+{
+  "$schema": "./acde.config.schema.json",
+  "type": "app",
+  "id": "misskey",
+  "label": "Misskey",
+  "icon": "dopame-chat",
+  "entry": "/",
+  "framework": "none",
+  "multiple": true,
+  "requests": [
+    "open-window"
+  ],
+  "size": [
+    1280,
+    800
+  ],
+  "heapMb": 1024,
+  "capabilities": {
+    "open": [
+      "misskey"
+    ]
+  },
+  "backend": {
+    "entry": "src/server.ts",
+    "files": [
+      "config",
+      "runtime"
+    ]
+  },
+  "actions": [
+    {
+      "name": "create_note",
+      "description": "Create a note as the signed-in Misskey account.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Note body."
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "public",
+              "home",
+              "followers"
+            ],
+            "description": "Who can see the note."
+          },
+          "cw": {
+            "type": "string",
+            "description": "Optional content warning."
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnly": false,
+        "destructive": false,
+        "toolRisk": "risky"
+      }
+    },
+    {
+      "name": "reply_note",
+      "description": "Reply to an existing note as the signed-in Misskey account.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "noteId": {
+            "type": "string",
+            "description": "Id of the note to reply to."
+          },
+          "text": {
+            "type": "string",
+            "description": "Reply body."
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "public",
+              "home",
+              "followers"
+            ],
+            "description": "Who can see the reply."
+          }
+        },
+        "required": [
+          "noteId",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnly": false,
+        "destructive": false,
+        "toolRisk": "risky"
+      }
+    },
+    {
+      "name": "react_note",
+      "description": "Add an emoji reaction to an existing note.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "noteId": {
+            "type": "string",
+            "description": "Id of the note to react to."
+          },
+          "reaction": {
+            "type": "string",
+            "description": "Emoji or custom emoji reaction, for example 👍 or :misskey:."
+          }
+        },
+        "required": [
+          "noteId",
+          "reaction"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnly": false,
+        "destructive": false,
+        "toolRisk": "risky"
+      }
+    },
+    {
+      "name": "follow_user",
+      "description": "Follow a local or remote user by username.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": "string",
+            "description": "Username to follow."
+          },
+          "host": {
+            "type": "string",
+            "description": "Remote host, or omit for a local user."
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnly": false,
+        "destructive": false,
+        "toolRisk": "risky"
+      }
+    },
+    {
+      "name": "get_timeline",
+      "description": "Read the signed-in account's home timeline.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Number of notes to return (default 10)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnly": true,
+        "destructive": false,
+        "toolRisk": "readOnly"
+      }
+    },
+    {
+      "name": "open_window",
+      "description": "Open a second Misskey window for the same account.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnly": false,
+        "destructive": false,
+        "toolRisk": "risky"
+      }
+    }
+  ]
+}

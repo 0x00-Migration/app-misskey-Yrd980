@@ -1,0 +1,13 @@
+diff --git a/packages/backend/package.json b/packages/backend/package.json
+index f9747a527e..79f3457240 100644
+--- a/packages/backend/package.json
++++ b/packages/backend/package.json
+@@ -120,7 +120,7 @@
+ 		"promise-limit": "2.7.0",
+ 		"random-seed": "0.3.0",
+ 		"ratelimiter": "3.4.1",
+-		"re2": "1.27.1",
++		"re2": "file:../../../patches/re2-1.0.0-dopame.1.tgz",
+ 		"reflect-metadata": "0.2.2",
+ 		"rename": "1.0.4",
+ 		"rss-parser": "3.13.0",

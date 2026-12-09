@@ -1,0 +1,8 @@
+{
+  "version": 3,
+  "sources": ["../src/const.ts"],
+  "sourceRoot": "src",
+  "sourcesContent": ["/*\n * SPDX-FileCopyrightText: syuilo and misskey-project\n * SPDX-License-Identifier: AGPL-3.0-only\n */\n\nexport const languages = [\n\t'ar-SA',\n\t'ca-ES',\n\t'cs-CZ',\n\t'da-DK',\n\t'de-DE',\n\t'en-US',\n\t'es-ES',\n\t'fr-FR',\n\t'id-ID',\n\t'it-IT',\n\t'ja-JP',\n\t'ja-KS',\n\t'kab-KAB',\n\t'kn-IN',\n\t'ko-KR',\n\t'nl-NL',\n\t'no-NO',\n\t'pl-PL',\n\t'pt-PT',\n\t'ru-RU',\n\t'sk-SK',\n\t'th-TH',\n\t'tr-TR',\n\t'ug-CN',\n\t'uk-UA',\n\t'vi-VN',\n\t'zh-CN',\n\t'zh-TW',\n] as const;\n\nexport const primaries = {\n\t'en': 'US',\n\t'ja': 'JP',\n\t'zh': 'CN',\n} as const satisfies Record<string, string>;\n"],
+  "mappings": "AAKO,MAAM,YAAY;AAAA,EACxB;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AAAA,EACA;AACD;AAEO,MAAM,YAAY;AAAA,EACxB,MAAM;AAAA,EACN,MAAM;AAAA,EACN,MAAM;AACP;",
+  "names": []
+}

@@ -1,0 +1,13 @@
+{
+  "name": "misskey-dopame",
+  "version": "2026.11.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "acdev dev"
+  },
+  "devDependencies": {
+    "@acde/api": "file:./.acde-sdk"
+  },
+  "packageManager": "bun@1.4.5"
+}

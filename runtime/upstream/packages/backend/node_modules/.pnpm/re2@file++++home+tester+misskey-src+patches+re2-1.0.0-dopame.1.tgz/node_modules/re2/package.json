@@ -1,0 +1,7 @@
+{
+  "name": "re2",
+  "version": "1.0.0-dopame.1",
+  "description": "Pure-JS drop-in shim for the subset of the re2 package API used by Misskey, backed by the native RegExp engine.",
+  "main": "index.js",
+  "license": "AGPL-3.0-only"
+}
