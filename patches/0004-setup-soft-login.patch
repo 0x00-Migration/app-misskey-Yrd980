@@ -1,0 +1,46 @@
+diff --git a/packages/frontend/src/accounts.ts b/packages/frontend/src/accounts.ts
+index 7aa5725c8f..2af23426a9 100644
+--- a/packages/frontend/src/accounts.ts
++++ b/packages/frontend/src/accounts.ts
+@@ -162,7 +162,7 @@ export async function refreshCurrentAccount() {
+ 	});
+ }
+ 
+-export async function login(token: AccountWithToken['token'], redirect?: string) {
++export async function login(token: AccountWithToken['token'], redirect?: string, reload = true) {
+ 	const showing = ref(true);
+ 	const { dispose } = popup(defineAsyncComponent(() => import('@/components/MkWaitingDialog.vue')), {
+ 		success: false,
+@@ -191,7 +191,7 @@ export async function login(token: AccountWithToken['token'], redirect?: string)
+ 		return;
+ 	}
+ 
+-	unisonReload();
++	if (reload) unisonReload();
+ }
+ 
+ export async function switchAccount(host: string, id: string) {
+diff --git a/packages/frontend/src/pages/welcome.setup.vue b/packages/frontend/src/pages/welcome.setup.vue
+index 0c06f962cd..ec75078cc9 100644
+--- a/packages/frontend/src/pages/welcome.setup.vue
++++ b/packages/frontend/src/pages/welcome.setup.vue
+@@ -132,6 +132,7 @@ import * as os from '@/os.js';
+ import { misskeyApi } from '@/utility/misskey-api.js';
+ import { i18n } from '@/i18n.js';
+ import { login } from '@/accounts.js';
++import { mainRouter } from '@/router.js';
+ import MkLink from '@/components/MkLink.vue';
+ import MkServerSetupWizard from '@/components/MkServerSetupWizard.vue';
+ 
+@@ -191,7 +192,10 @@ function skipSettings() {
+ 
+ function finish() {
+ 	if (token == null) return;
+-	login(token);
++	// A top-level reload would restart the Dopame backend; stay in the SPA.
++	void login(token, undefined, false).then(() => {
++		mainRouter.push('/');
++	});
+ }
+ </script>
+ 
