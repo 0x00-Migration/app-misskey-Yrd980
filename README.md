@@ -68,6 +68,7 @@ acdev build
 | 顶层 reload | 在时间线执行 `location.reload()` | 通过；10s 内重新加载时间线，不再 `Failed to fetch` |
 | 完全退出重开 | `systemctl restart greetd` 后重开 | 通过；管理员、帖子、图片、登录态都在 |
 | 全新 clone 构建 | `git clone` → `acdev check --platform linux` → `acdev build` | 通过；不需要 pnpm/网络 |
+| 语义 UI | 页面侧 `acdev eval` 审计 | 145/145 个控件有可读名字，0 个无名字 |
 
 ## 总管（actions）
 
@@ -113,7 +114,7 @@ acdev build
 2. **关掉启动服务的窗口**：`misskey#1` 关闭后，`#2` 由 watchdog 接管。最新测试 250ms 轮询没有 500；更早显式 `pg_ctl stop` 时约 0.8s 空窗。根因是每窗口独立 PID namespace；要绝对零中断需要独立长生命周期 service window（未做）。
 3. **同时冷启动**：`services/start.lock` 已加跨实例锁和心跳，但“两个窗口同时冷启动”还没做压力测试；单窗口冷启动和 reload 实测只跑一次 initdb。
 4. **20261203 镜像的 `heapMb`**：该镜像仍给 1 GiB cgroup；实测两窗口峰值约 588 MB/510 MB，未 OOM。换 20261205 后复测 `memory.max`。
-5. **+10 语义 UI 未逐条审计**：`acdev inspect/query` 对已安装 app 会报 `page runs in another process`；用 `acdev eval` 做的页面侧审计显示大部分控件有可读名字（101 个控件/30 个唯一名字），但图标按钮仍需逐项补 `aria-label`。
+5. **+10 语义 UI**：`acdev inspect/query` 对已安装 app 会报 `page runs in another process`；改用 `acdev eval` 页面侧审计，并在 `dopame-actions.js` 里按 `ti-*` 图标补 `aria-label`。时间线页面 **145/145 个控件有可读名字，0 个无名字**；OS 总管的最终语义树仍需在验收镜像里复核。
 6. **首次 setup UI**：已在全新数据目录走通设置页：创建 `admin`（`isAdmin: true`）→ 下一步 → 服务器设置向导（会弹一次 `Invalid param`，关闭后点“跳过设置”）→ 开始 → reload 后进入时间线。向导弹窗是 UI 小问题，不影响账号和管理员状态。
 7. **第二窗口尺寸**：`open(..., {newWindow:true, size:[1100,720]})` 的 size 可能被 acdes 忽略；需要时在页面收到 request 后 `window.setBounds()` 兜底。
 8. **语言**：只带 4 个语言包；其他语言会缺资源。
