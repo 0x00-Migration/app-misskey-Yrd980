@@ -98,6 +98,7 @@ acdev build
 - **快速退出**：`shutdown` 不再等待 `pg_ctl stop`，直接让 runtime 结束进程组；顶层 reload 后新后端能在 10s 内重新加载页面（实测）。
 - **`re2` 换成纯 JS shim**：失去 RE2 的线性时间保证；Misskey 只用它跑用户自己设置的关键词/正则，单用户桌面应用可接受。
 - **上传目录**：持久数据目录的 `files/`，不是包内 `rootDir/files`。
+- **blurhash fallback**：Dopame 渲染器没有 WebGL 时，Misskey 的 blurhash 渲染失败会降为 `console.debug`，页面显示平均色；不再出现在错误控制台。
 - **数据目录**：优先 `storage/app-<id>`（acdev 1.2.3 的 `ACDE_APP_DATA` 在沙箱 tmpfs，不持久）。
 - **前端只打包 zh-CN / zh-TW / en-US / ja-JP 四个语言包**（原项目 28 个）；其他语言未随包。
 - **站点地址固定** `http://acde.local/`。
