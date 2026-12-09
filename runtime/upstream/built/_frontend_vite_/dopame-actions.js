@@ -167,3 +167,88 @@ actions.handle('open_window', async () => {
 		return fail(err);
 	}
 });
+
+// --- Semantic labels -----------------------------------------------------
+// Misskey renders many icon-only buttons as <i class="ti ti-..."> without an
+// accessible name. The Dopame semantic tree needs a name for each control, so
+// add aria-label from the icon class. This runs in the page and does not change
+// what the button does.
+const ICON_LABELS = {
+	'ti-arrow-back-up': '回复',
+	'ti-repeat': '转发',
+	'ti-plus': '添加回应',
+	'ti-minus': '移除回应',
+	'ti-dots': '更多操作',
+	'ti-refresh': '刷新',
+	'ti-bolt': '快捷操作',
+	'ti-eye-off': '隐藏',
+	'ti-eye': '显示',
+	'ti-heart': '回应',
+	'ti-star': '收藏',
+	'ti-bell': '通知',
+	'ti-settings': '设置',
+	'ti-search': '搜索',
+	'ti-edit': '编辑',
+	'ti-trash': '删除',
+	'ti-upload': '上传',
+	'ti-send': '发送',
+	'ti-menu': '菜单',
+	'ti-x': '关闭',
+	'ti-close': '关闭',
+	'ti-chevron-down': '展开',
+	'ti-chevron-up': '收起',
+	'ti-chevron-left': '上一条',
+	'ti-chevron-right': '下一条',
+	'ti-link': '链接',
+	'ti-copy': '复制',
+	'ti-download': '下载',
+	'ti-share': '分享',
+	'ti-user': '用户',
+	'ti-home': '首页',
+	'ti-world': '发现',
+	'ti-hash': '频道',
+	'ti-clock': '时间',
+	'ti-calendar': '日历',
+	'ti-filter': '筛选',
+	'ti-sort': '排序',
+	'ti-pin': '固定',
+	'ti-lock': '锁定',
+	'ti-unlock': '解锁',
+	'ti-check': '确定',
+	'ti-arrow-up': '上移',
+	'ti-arrow-down': '下移',
+	'ti-arrows-maximize': '最大化',
+	'ti-arrows-minimize': '还原',
+	'ti-player-play': '播放',
+	'ti-player-pause': '暂停',
+	'ti-volume': '音量',
+	'ti-muted': '静音',
+};
+
+function labelIcons(root) {
+	for (const el of root.querySelectorAll('button, [role="button"], a[href]')) {
+		const existing = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent || '').trim();
+		if (existing) continue;
+		const icon = el.querySelector('i[class*="ti-"]');
+		if (!icon) continue;
+		const cls = Array.from(icon.classList).find((c) => c.startsWith('ti-') && c !== 'ti-fw');
+		if (cls && ICON_LABELS[cls]) el.setAttribute('aria-label', ICON_LABELS[cls]);
+	}
+	for (const img of root.querySelectorAll('button img[alt=""]')) {
+		const btn = img.closest('button');
+		if (btn && !btn.getAttribute('aria-label')) btn.setAttribute('aria-label', '服务器首页');
+	}
+}
+
+let labelScheduled = false;
+function scheduleLabels() {
+	if (labelScheduled) return;
+	labelScheduled = true;
+	setTimeout(() => {
+		labelScheduled = false;
+		labelIcons(document);
+	}, 100);
+}
+
+labelIcons(document);
+new MutationObserver(scheduleLabels).observe(document.body, { childList: true, subtree: true });
