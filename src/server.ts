@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import cluster from 'node:cluster'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -237,13 +237,29 @@ async function acquireStartLock(): Promise<() => void> {
 	while (true) {
 		try {
 			writeFileSync(startLock, String(process.pid), { flag: 'wx' })
-			return () => rmSync(startLock, { force: true })
+			const heartbeat = setInterval(() => {
+				try {
+					writeFileSync(startLock, String(process.pid))
+				} catch {
+					// another process may have removed a stale lock; acquire will retry
+				}
+			}, 500)
+			return () => {
+				clearInterval(heartbeat)
+				rmSync(startLock, { force: true })
+			}
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
 			let stale = false
 			try {
-				const owner = Number(readFileSync(startLock, 'utf8').trim())
-				if (!Number.isInteger(owner) || owner <= 0 || !isOurBackend(owner)) stale = true
+				const age = Date.now() - statSync(startLock).mtimeMs
+				if (age > 10_000) {
+					log(`removing stale start lock (no heartbeat for ${Math.round(age / 1000)}s)`)
+					stale = true
+				} else {
+					const owner = Number(readFileSync(startLock, 'utf8').trim())
+					if (!Number.isInteger(owner) || owner <= 0 || !isOurBackend(owner)) stale = true
+				}
 			} catch {
 				stale = true
 			}
