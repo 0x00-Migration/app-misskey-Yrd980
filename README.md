@@ -54,7 +54,7 @@ acdev build
 
 | 功能 | 验证方式 | 结果 |
 |---|---|---|
-| 第一个账号成为管理员 | 早期用 API 创建 `admin`，`isAdmin: true`；**设置页完整流程待补测** | 部分通过 |
+| 第一个账号成为管理员 | 全新数据目录走设置页创建 `admin`，`/api/i` 校验 | 通过；`isAdmin: true`；服务器设置向导会弹一次 `Invalid param`，关闭后点“跳过设置”即可 |
 | 发帖 | `/api/notes/create` + UI 时间线 | 通过 |
 | 带图 | 系统 PNG + multipart（Bearer） | 通过；`uploadStatus 200`，帖子 `fileIds` |
 | 回复 | `replyId` | 通过；`replyStatus 200`，`replyTo` 正确 |
@@ -64,7 +64,8 @@ acdev build
 | 两个窗口实时 | `open(..., {newWindow:true})`；A 发帖，B 不刷新 | 通过；`misskey#1` + `misskey#2`，3 秒内两窗 DOM 都有新帖 |
 | 真实 cluster | 日志 `disableClustering: false`、`Starting 1 worker`、`All workers started` | 通过；每窗口 master + worker 两个 Bun 进程 |
 | 随包 PG/Valkey | 卸载系统 `postgresql`/`valkey`/`postgresql-libs`/`jemalloc` 后重启应用 | 通过；进程来自包内 `backend/runtime/bin`，帖子/图片仍可用 |
-| 关掉 #1 后继续用 #2 | 关 #1，在 #2 每 250ms `POST /api/meta` | 2.6–3.1s 三个 500（约 0.8s），3.4s 起恢复 200；随后发帖 200 |
+| 关掉 #1 后继续用 #2 | 关 #1，在 #2 每 250ms `POST /api/meta` | 通过；最新测试 60 次轮询全部 200（未观察到 500）；更早显式 `pg_ctl stop` 时约 0.8s 空窗 |
+| 顶层 reload | 在时间线执行 `location.reload()` | 通过；10s 内重新加载时间线，不再 `Failed to fetch` |
 | 完全退出重开 | `systemctl restart greetd` 后重开 | 通过；管理员、帖子、图片、登录态都在 |
 | 全新 clone 构建 | `git clone` → `acdev check --platform linux` → `acdev build` | 通过；不需要 pnpm/网络 |
 
@@ -92,7 +93,8 @@ acdev build
 
 - **真实 cluster**：master 提供 HTTP/WS，worker 跑 BullMQ 队列；`clusterLimit: 1`；没有 `MK_DISABLE_CLUSTERING`。
 - **随包 PostgreSQL/Valkey**：应用自己启动，不依赖系统安装；数据在持久目录。
-- **服务接管**：每个 primary 有 1s watchdog；关掉启动服务的窗口后，存活窗口会重新拉起 PG/Valkey（约 0.8s 空窗）。
+- **服务接管**：每个 primary 有 1s watchdog；关掉启动服务的窗口后，存活窗口会重新拉起 PG/Valkey。
+- **快速退出**：`shutdown` 不再等待 `pg_ctl stop`，直接让 runtime 结束进程组；顶层 reload 后新后端能在 10s 内重新加载页面（实测）。
 - **`re2` 换成纯 JS shim**：失去 RE2 的线性时间保证；Misskey 只用它跑用户自己设置的关键词/正则，单用户桌面应用可接受。
 - **上传目录**：持久数据目录的 `files/`，不是包内 `rootDir/files`。
 - **数据目录**：优先 `storage/app-<id>`（acdev 1.2.3 的 `ACDE_APP_DATA` 在沙箱 tmpfs，不持久）。
@@ -108,11 +110,11 @@ acdev build
 ## 已知问题 / 待办
 
 1. **ffmpeg 未随包**：核心清单的“带图”走 `sharp`，不依赖 ffmpeg；视频上传/缩略图未验证。需要视频时再随包静态 ffmpeg 或明确禁用。
-2. **关掉启动服务的窗口**：`misskey#1` 关闭后，`#2` 由 watchdog 接管，约 0.8s 内会有 3 个 500，随后恢复。根因是每窗口独立 PID namespace；要零中断需要独立长生命周期 service window（未做）。
-3. **同时冷启动**：`services/start.lock` 已加跨实例锁和心跳，但“两个窗口同时冷启动”还没做压力测试。
+2. **关掉启动服务的窗口**：`misskey#1` 关闭后，`#2` 由 watchdog 接管。最新测试 250ms 轮询没有 500；更早显式 `pg_ctl stop` 时约 0.8s 空窗。根因是每窗口独立 PID namespace；要绝对零中断需要独立长生命周期 service window（未做）。
+3. **同时冷启动**：`services/start.lock` 已加跨实例锁和心跳，但“两个窗口同时冷启动”还没做压力测试；单窗口冷启动和 reload 实测只跑一次 initdb。
 4. **20261203 镜像的 `heapMb`**：该镜像仍给 1 GiB cgroup；实测两窗口峰值约 588 MB/510 MB，未 OOM。换 20261205 后复测 `memory.max`。
 5. **+10 语义 UI 未逐条审计**：`acdev inspect/query` 对已安装 app 会报 `page runs in another process`；用 `acdev eval` 做的页面侧审计显示大部分控件有可读名字（101 个控件/30 个唯一名字），但图标按钮仍需逐项补 `aria-label`。
-6. **首次 setup UI**：管理员早期是通过 API 创建的；设置页完整表单流程还没在全新数据目录走一遍（F-020）。
+6. **首次 setup UI**：已在全新数据目录走通设置页：创建 `admin`（`isAdmin: true`）→ 下一步 → 服务器设置向导（会弹一次 `Invalid param`，关闭后点“跳过设置”）→ 开始 → reload 后进入时间线。向导弹窗是 UI 小问题，不影响账号和管理员状态。
 7. **第二窗口尺寸**：`open(..., {newWindow:true, size:[1100,720]})` 的 size 可能被 acdes 忽略；需要时在页面收到 request 后 `window.setBounds()` 兜底。
 8. **语言**：只带 4 个语言包；其他语言会缺资源。
 9. **静态/emoji 404**：本轮 `acdev network --failed` 为空；裁剪语言包后仍需复查 emoji/静态资源。
