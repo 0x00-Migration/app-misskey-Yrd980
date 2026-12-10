@@ -304,18 +304,45 @@ async function ensureServices(strict: boolean): Promise<void> {
 					}
 
 					if (!existsSync(join(pgData, 'PG_VERSION'))) {
-						log('initializing PostgreSQL data directory')
-						rmSync(pgData, { recursive: true, force: true })
-						mkdirSync(pgData, { recursive: true })
-						const ok = run('initdb', [
-							'-D', pgData,
-							'-U', 'misskey',
-							'--auth=trust',
-							'--encoding=UTF8',
-							'--locale=C',
-							'--no-sync',
-						])
-						if (!ok) throw new Error('initdb failed')
+						// First start on an empty data directory: unpack the
+						// pre-migrated PostgreSQL template shipped in the
+						// package (runtime/template-postgres.tar.gz, built by
+						// running this adapter once on an empty data dir)
+						// instead of initdb + all migrations (measured
+						// 1.9s + 5.4s of the first-run wait). The tarball
+						// carries postgres/ and migrations-stamp.json; a
+						// plain directory copy cannot be used because git
+						// drops empty directories (pg_notify etc).
+						// Any failure falls through to initdb below.
+						const templateTar = join(appRoot, 'runtime', 'template-postgres.tar.gz')
+						let extracted = false
+						if (existsSync(templateTar)) {
+							log('unpacking pre-migrated PostgreSQL template (first start)')
+							rmSync(pgData, { recursive: true, force: true })
+							mkdirSync(pgData, { recursive: true })
+							const tarResult = spawnSync('tar', ['-xzf', templateTar, '-C', serviceRoot], {
+								env: serviceEnv(),
+								encoding: 'utf8',
+							})
+							extracted = tarResult.status === 0 && existsSync(join(pgData, 'PG_VERSION'))
+							if (!extracted) {
+								log(`template unpack failed (status ${tarResult.status}); falling back to initdb`)
+							}
+						}
+						if (!extracted) {
+							log('initializing PostgreSQL data directory')
+							rmSync(pgData, { recursive: true, force: true })
+							mkdirSync(pgData, { recursive: true })
+							const ok = run('initdb', [
+								'-D', pgData,
+								'-U', 'misskey',
+								'--auth=trust',
+								'--encoding=UTF8',
+								'--locale=C',
+								'--no-sync',
+							])
+							if (!ok) throw new Error('initdb failed')
+						}
 					}
 
 					start('postgres', [

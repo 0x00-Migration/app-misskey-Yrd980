@@ -28,3 +28,9 @@
 - **改了什么**：打包期把 `runtime/upstream/built/_frontend_vite_` 的 268 个 CSS 合并为 `assets/dopame-all.css`，并改写 240 个 JS chunk 的 Vite 预加载依赖数组（首个 CSS 项换成合并文件、其余 CSS 项删除）；manifest 的 css 列表同步指向合并文件。原 CSS 文件保留作兜底。运行：`python3 patches/perf-css-merge.py`（仓库根目录，幂等）。
 - **为什么**：时间线页冷载荷要发 32 个样式表，Dopame VM 实测每个约 80ms（与大小无关），而全部 CSS 解析只要约 60ms。合并后样式表请求 32→1。
 - **验证**：改写后的 240 个 JS 全部通过 `node --check`；1209 镜像上时间线/设置页渲染正常、actions 全过、控制台错误为 0。FCP 未见显著变化（瓶颈在 JS chunk 波次），收益是请求数与冷态调度开销下降。测量见工作区 METRICS.md「六、性能评测」。
+
+### `build-template-postgres.sh` + `runtime/template-postgres.tar.gz`（性能，2026-12-10）
+
+- **改了什么**：打包期用适配层自身对空数据目录跑一次完整首启（initdb + 351 条迁移），把生成的 PostgreSQL 数据目录和迁移 stamp 打成 `runtime/template-postgres.tar.gz`（11MB）。运行时适配层在数据目录为空时解压它代替 initdb+迁移（`src/server.ts`），失败回退 initdb。用 tar 是因为 git 提交普通目录会丢空目录（`pg_notify` 等，见 F-044）。
+- **为什么**：干净首启实测 initdb 1.9s + 迁移 5.4s；模板让首启与暖启动同路径（约 6s 到 listening）。
+- **重建**：`bash patches/build-template-postgres.sh misskey`（1203 构建客户机内，脚本会以 tester 运行适配层并冒烟解压启动）。
