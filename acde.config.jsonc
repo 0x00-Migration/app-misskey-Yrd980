@@ -4,7 +4,7 @@
   "id": "misskey",
   "label": "Misskey",
   "icon": "dopame-chat",
-  "entry": "/",
+  "entry": "loading.html",
   "framework": "none",
   "multiple": true,
   "requests": [

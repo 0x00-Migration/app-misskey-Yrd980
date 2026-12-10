@@ -316,6 +316,11 @@ async function ensureServices(strict: boolean): Promise<void> {
 						'-k', pgSocket,
 						'-c', 'listen_addresses=',
 						'-c', 'shared_buffers=64MB',
+						// mmap avoids stale SysV shared-memory segments when a
+						// previous PostgreSQL was killed with its window: the new
+						// server must not fail with "pre-existing shared memory
+						// block ... is still in use" on the first restart try.
+						'-c', 'shared_memory_type=mmap',
 					])
 					postgresStarted = true
 
@@ -354,8 +359,11 @@ async function ensureServices(strict: boolean): Promise<void> {
 						'--unixsocket', valkeySocket,
 						'--unixsocketperm', '700',
 						'--dir', valkeyData,
-						'--save', '',
-						'--appendonly', 'no',
+						// Persist: notification streams and BullMQ queues live in
+						// Valkey; without AOF every app restart loses them.
+						'--appendonly', 'yes',
+						'--appendfsync', 'everysec',
+						'--save', '300', '1',
 					])
 					valkeyStarted = true
 

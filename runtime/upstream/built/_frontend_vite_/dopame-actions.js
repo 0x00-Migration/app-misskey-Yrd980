@@ -232,6 +232,7 @@ const ICON_LABELS = {
 	'ti-upload': '上传',
 	'ti-send': '发送',
 	'ti-menu': '菜单',
+	'ti-grid-dots': '更多！',
 	'ti-x': '关闭',
 	'ti-close': '关闭',
 	'ti-chevron-down': '展开',
@@ -262,11 +263,36 @@ const ICON_LABELS = {
 	'ti-player-pause': '暂停',
 	'ti-volume': '音量',
 	'ti-muted': '静音',
+	// Post-form visibility selectors and navbar items that were rendered
+	// after this script first ran (second window), so they stayed nameless.
+	'ti-planet': '公开',
+	'ti-universe': '主页可见',
+	'ti-whirl': '仅关注者',
+	'ti-paperclip': '网盘',
+	'ti-messages': '消息',
+	'ti-speakerphone': '公告',
+	'ti-devices': '切换界面',
+	'ti-dashboard': '控制面板',
+	'ti-antenna': '天线',
+	'ti-device-tv': '频道',
+	'ti-layout-grid': '网格',
+	'ti-rocket': '启动',
+	'ti-sparkles': '亮点',
+	'ti-ghost': '匿名',
+	'ti-at': '提及',
+	'ti-mail-opened': '私信',
+	'ti-file-plus': '新建文件',
+	'ti-pencil-plus': '新建',
+	'ti-chevron-left-right': '调整',
+	'ti-hash-plus': '新建频道',
 };
 
 function labelIcons(root) {
 	for (const el of root.querySelectorAll('button, [role="button"], a[href]')) {
-		const existing = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent || '').trim();
+		// Use innerText (rendered text), not textContent: Misskey hides its
+		// tooltip text in display:none children, which textContent would
+		// report as a name the semantic tree cannot read.
+		const existing = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || '').trim();
 		if (existing) continue;
 		const icon = el.querySelector('i[class*="ti-"]');
 		if (!icon) continue;
@@ -290,4 +316,13 @@ function scheduleLabels() {
 }
 
 labelIcons(document);
-new MutationObserver(scheduleLabels).observe(document.body, { childList: true, subtree: true });
+// The Dopame runtime's MutationObserver instances may lack observe() (see
+// fix.md F-039): guard it, and always keep a periodic rescan as fallback so
+// controls rendered after this script ran (e.g. the navbar of a second
+// window) still get names.
+try {
+	new MutationObserver(scheduleLabels).observe(document.body, { childList: true, subtree: true });
+} catch {
+	// fall through to the interval below
+}
+setInterval(() => labelIcons(document), 2000);

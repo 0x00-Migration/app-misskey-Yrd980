@@ -33,7 +33,10 @@
 ```bash
 acdev check --platform linux
 acdev build
+acdev install
 ```
+
+`acdev install` 会按上面的构建结果安装到本机。
 
 - `runtime/` 已包含前端产物、后端 `built`/`migrations`/`assets`、生产 `node_modules`、PG/Valkey 二进制和依赖库。
 - 如果需要从源码重建，使用 `upstream/` 子模块 + `patches/`，在目标 Arch/CachyOS 环境安装 Node/pnpm 后重新 `pnpm install && pnpm build`，再把产物放回 `runtime/upstream/`；这台构建机只用于生成产物，不参与验收运行。
@@ -41,8 +44,8 @@ acdev build
 
 ## 运行
 
-- 应用 id：`misskey`；入口 `/`；后端端口 3000（acdev 改写为 socket）。
-- 首次启动：打开应用 → 设置页创建第一个账号（自动成为管理员）→ 进入时间线。首帧可能需要几秒，等页面自己加载，不要连续重开。
+- 应用 id：`misskey`；入口是静态门控页 `loading.html`，后端就绪后自动跳转到 `/`；后端端口 3000（acdev 改写为 socket）。
+- 首次启动：打开应用会先看到门控页（首次初始化 PostgreSQL + 351 条迁移，约 30 秒，门控页显示启动中）→ 自动进入设置页创建第一个账号（自动成为管理员）→ 服务器向导点“跳过设置”→“开始”→ 进入时间线。不要重复打开，等门控页自己跳转。
 - 数据：
   - 数据库/上传/localStorage：`$HOME/.local/share/acde/storage/app-misskey/`；
   - PG/Valkey socket：同目录 `services/pgsocket`、`services/valkey.sock`；
@@ -50,7 +53,7 @@ acdev build
   - 完全退出应用再打开，数据和登录态都在。
 - PostgreSQL/Valkey 是应用的子进程；窗口关闭时 watcher 会由存活窗口重新拉起（<1s 空窗，见已知问题）。
 
-## 核心功能验证（2026-12-09，Dopame OS VM）
+## 核心功能验证（2026-12-09 首测，2026-12-10 在 20261209 镜像复测）
 
 | 功能 | 验证方式 | 结果 |
 |---|---|---|
@@ -65,10 +68,10 @@ acdev build
 | 真实 cluster | 日志 `disableClustering: false`、`Starting 1 worker`、`All workers started` | 通过；每窗口 master + worker 两个 Bun 进程 |
 | 随包 PG/Valkey | 卸载系统 `postgresql`/`valkey`/`postgresql-libs`/`jemalloc` 后重启应用 | 通过；进程来自包内 `backend/runtime/bin`，帖子/图片仍可用 |
 | 关掉 #1 后继续用 #2 | 关 #1，在 #2 每 250ms `POST /api/meta` | 通过；最新测试 60 次轮询全部 200（未观察到 500）；更早显式 `pg_ctl stop` 时约 0.8s 空窗 |
-| 顶层 reload | 在时间线执行 `location.reload()` | 通过；10s 内重新加载时间线，不再 `Failed to fetch` |
-| 完全退出重开 | `systemctl restart greetd` 后重开 | 通过；管理员、帖子、图片、登录态都在 |
+| 顶层 reload | 在时间线执行 `location.reload()` | 设置向导的“开始”不再卡 Failed to fetch：`unisonReload` 改为软导航到 `/`，后端不回收，约 9 秒进时间线（20261209 实测）。手动整页 reload 仍可能在后端重启窗口超过文档超时时停在失败页，见已知问题 |
+| 完全退出重开 | 关窗后重开（门控页自动跳转） | 通过；管理员、帖子、图片、登录态、改的显示名都在；alice 的关注通知也在（Valkey AOF 持久化，20261209 实测） |
 | 全新 clone 构建 | `git clone` → `acdev check --platform linux` → `acdev build` | 通过；不需要 pnpm/网络 |
-| 语义 UI | 页面侧 `acdev eval` 审计 | 145/145 个控件有可读名字，0 个无名字 |
+| 语义 UI | 页面侧审计 + `acdev inspect`/`act`（20261209） | 通过；两窗口时间线可见控件 0 个无名（83/83、81/81），`inspect` 能读到控件树并按名字点击 |
 
 ## 总管（actions）
 
@@ -93,9 +96,11 @@ acdev build
 ## 与原项目的差异
 
 - **真实 cluster**：master 提供 HTTP/WS，worker 跑 BullMQ 队列；`clusterLimit: 1`；没有 `MK_DISABLE_CLUSTERING`。
-- **随包 PostgreSQL/Valkey**：应用自己启动，不依赖系统安装；数据在持久目录。
+- **随包 PostgreSQL/Valkey**：应用自己启动，不依赖系统安装；数据在持久目录。`runtime/lib` 带齐了 PG/Valkey 二进制的全部非 glibc 依赖库，在干净的 20261209 镜像（NixOS，无系统 PG/Valkey/OpenSSL 库路径）上也能启动。PostgreSQL 用 `shared_memory_type=mmap`，避免窗口被杀后残留 SysV 共享内存让新实例首启失败。
+- **启动门控页**：入口先开静态 `loading.html` 轮询后端就绪再跳转，并注册同一组 actions（调用中不跳转），避免首开时文档 fetch 在后端就绪前超时、卡在 Failed to fetch 页不恢复；应用关闭时总管冷调用 action 也能完成（实测约 7–11 秒）。
+- **Valkey 持久化**：开启 AOF（`--appendonly yes`）与快照，通知流与队列在关应用重开后保留。
 - **服务接管**：每个 primary 有 1s watchdog；关掉启动服务的窗口后，存活窗口会重新拉起 PG/Valkey。
-- **快速退出**：`shutdown` 不再等待 `pg_ctl stop`，直接让 runtime 结束进程组；顶层 reload 后新后端能在 10s 内重新加载页面（实测）。
+- **快速退出与软导航**：`shutdown` 不再等待 `pg_ctl stop`，直接让 runtime 结束进程组；`unisonReload` 改为软导航到 `/`（见 `patches/0004-unison-reload-soft-nav.patch`），设置完成后的跳转不再触发后端回收与 Failed to fetch 卡死。
 - **`re2` 换成纯 JS shim**：失去 RE2 的线性时间保证；Misskey 只用它跑用户自己设置的关键词/正则，单用户桌面应用可接受。
 - **上传目录**：持久数据目录的 `files/`，不是包内 `rootDir/files`。
 - **blurhash fallback**：Dopame 渲染器没有 WebGL 时，Misskey 的 blurhash 渲染失败会降为 `console.debug`，页面显示平均色；不再出现在错误控制台。
@@ -105,18 +110,19 @@ acdev build
 
 ## 体积
 
-- 最终 `.acde`：**509 MB**；`tar.gz`：**124 MB**。
-- 其中后端 runtime 约 **508 MB**（生产 `node_modules` 约 400 MB、前端约 55 MB、PG/Valkey + 库约 26 MB）。
+- 最终 `.acde`：**560 MB**；`tar.gz`：**144 MB**。
+- 其中后端 runtime 约 **559 MB**（生产 `node_modules` 约 400 MB、前端约 55 MB、PG/Valkey + 补齐的全部依赖库约 100 MB）。
 - `backend.files` 只带 `config` + `runtime`；没有带源码、测试、构建工具。
 
 ## 已知问题 / 待办
 
 1. **ffmpeg 未随包**：核心清单的“带图”走 `sharp`，不依赖 ffmpeg；视频上传/缩略图未验证。需要视频时再随包静态 ffmpeg 或明确禁用。
-2. **关掉启动服务的窗口**：`misskey#1` 关闭后，`#2` 由 watchdog 接管。最新测试 250ms 轮询没有 500；更早显式 `pg_ctl stop` 时约 0.8s 空窗。根因是每窗口独立 PID namespace；要绝对零中断需要独立长生命周期 service window（未做）。
+2. **关掉启动服务的窗口**：`misskey#1` 关闭后，`#2` 由 watchdog 接管。最新测试 250ms 轮询没有 500；更早显式 `pg_ctl stop` 时约 0.8s 空窗。根因是每窗口独立 PID namespace；要绝对零中断需要独立长生命周期 service window（未做）。接管空窗期后端日志会有一批 `[ioredis] Unhandled error event`（连不上 socket），功能自动恢复，不影响数据。
 3. **同时冷启动**：`services/start.lock` 已加跨实例锁和心跳，但“两个窗口同时冷启动”还没做压力测试；单窗口冷启动和 reload 实测只跑一次 initdb。
-4. **20261203 镜像的 `heapMb`**：该镜像仍给 1 GiB cgroup；实测两窗口峰值约 588 MB/510 MB，未 OOM。换 20261205 后复测 `memory.max`。
-5. **+10 语义 UI**：`acdev inspect/query` 对已安装 app 会报 `page runs in another process`；改用 `acdev eval` 页面侧审计，并在 `dopame-actions.js` 里按 `ti-*` 图标补 `aria-label`。时间线页面 **145/145 个控件有可读名字，0 个无名字**；OS 总管的最终语义树仍需在验收镜像里复核。
-6. **首次 setup UI**：已在全新数据目录走通设置页：创建 `admin`（`isAdmin: true`）→ 下一步 → 服务器设置向导（会弹一次 `Invalid param`，关闭后点“跳过设置”）→ 开始 → reload 后进入时间线。向导弹窗是 UI 小问题，不影响账号和管理员状态。
+4. **手动整页 reload**：在时间线手动 `location.reload()` 会回收后端，后端重启（约 8 秒）与文档 fetch 超时（约 10 秒）贴边，偶发停在 Failed to fetch 页，需再手动刷新一次。核心清单路径（设置完成跳转已改软导航）不触发此问题。
+5. **`heapMb` 与内存**：配置 `heapMb: 1024`（后端内存上限按平台规则为其 4 倍）；20261203 镜像实测两窗口峰值约 588 MB/510 MB，未 OOM。20261209 上未直接量 `memory.max`。
+6. **+10 语义 UI**：20261209 上 `acdev inspect` 已能读已装应用的语义树并按名字点击（实测）。页面侧审计两窗口时间线可见控件均为 0 未命名（`dopame-actions.js` 按 `ti-*` 图标补 `aria-label` + 2 秒重扫兜底；判定已有名字只认渲染文本 `innerText`，不认隐藏子元素的 `textContent`）。20261203 镜像上 `inspect` 仍会报 `page runs in another process`。
+7. **首次 setup UI**：已在全新数据目录走通设置页：创建 `admin`（`isAdmin: true`）→ 下一步 → 服务器设置向导点“跳过设置”→ 开始 → 约 9 秒进时间线。个别镜像上向导可能弹一次 `Invalid param`，关闭后点“跳过设置”即可；不影响账号。
 7. **第二窗口尺寸**：`open(..., {newWindow:true, size:[1100,720]})` 的 size 可能被 acdes 忽略；需要时在页面收到 request 后 `window.setBounds()` 兜底。
 8. **语言**：只带 4 个语言包；其他语言会缺资源。
 9. **静态/emoji 404**：本轮 `acdev network --failed` 为空；裁剪语言包后仍需复查 emoji/静态资源。

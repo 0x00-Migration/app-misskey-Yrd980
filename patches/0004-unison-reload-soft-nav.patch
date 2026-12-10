@@ -1,0 +1,28 @@
+Dopame: avoid window.location.reload() in unisonReload.
+
+In the Dopame runtime a top-level page reload recycles the app backend;
+the document refetch then races the backend restart (~11 s vs the ~10 s
+document fetch timeout) and can strand the page on a "Failed to fetch"
+error page that never recovers. Navigating to '/' loads the SPA document
+from the still-running backend instead, which has the same effect
+(full app state re-initialisation from localStorage) without recycling
+the backend.
+
+Source change (packages/frontend/src/utility/unison-reload.ts):
+
+--- a/packages/frontend/src/utility/unison-reload.ts
++++ b/packages/frontend/src/utility/unison-reload.ts
+@@
+ 	if (path !== undefined) {
+ 		reloadChannel.postMessage(path);
+ 		window.location.href = path;
+ 	} else {
+ 		reloadChannel.postMessage(null);
+-		window.location.reload();
++		window.location.href = '/';
+ 	}
+
+The shipped runtime/ build in this repo has the same change applied to
+the compiled chunk (function kt in scripts/rPC8JM0De-C4tg27DN.js):
+window.location.reload() -> window.location.href='/'
+within `(Ot.postMessage(null),window.location.reload())`.
