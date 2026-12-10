@@ -1,6 +1,8 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import cluster from 'node:cluster'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -269,7 +271,13 @@ async function ensureServices(strict: boolean): Promise<void> {
 		serviceStarting = (async () => {
 			const release = await acquireStartLock()
 			try {
-				// --- PostgreSQL -------------------------------------------------
+				// --- PostgreSQL + Valkey ------------------------------------
+				// Cold-start timings measured in the VM: PostgreSQL accepts
+				// connections ~0.45s after spawn and Valkey ~0.15s, so the
+				// old sequential startup (start one, poll at 250ms, then the
+				// other) wasted ~0.7s of pure waiting. Spawn both first,
+				// then poll at 50ms.
+				let valkeySpawnedEarly = false
 				if (!pgReady()) {
 					log('no PostgreSQL on the shared socket; starting one')
 					const postmasterPid = join(pgData, 'postmaster.pid')
@@ -324,8 +332,26 @@ async function ensureServices(strict: boolean): Promise<void> {
 					])
 					postgresStarted = true
 
-					for (let i = 0; i < 120 && !pgReady(); i++) {
-						await new Promise(resolve => setTimeout(resolve, 250))
+					// Start Valkey in parallel with PostgreSQL coming up
+					// instead of waiting for the database check below.
+					valkeySpawnedEarly = !valkeyReady()
+					if (valkeySpawnedEarly) {
+						log('no Valkey on the shared socket; starting one')
+						rmSync(valkeySocket, { force: true })
+						start('valkey-server', [
+							'--port', '0',
+							'--unixsocket', valkeySocket,
+							'--unixsocketperm', '700',
+							'--dir', valkeyData,
+							'--appendonly', 'yes',
+							'--appendfsync', 'everysec',
+							'--save', '300', '1',
+						])
+						valkeyStarted = true
+					}
+
+					for (let i = 0; i < 600 && !pgReady(); i++) {
+						await new Promise(resolve => setTimeout(resolve, 50))
 					}
 					if (!pgReady()) throw new Error('PostgreSQL did not become ready on the shared socket')
 				} else {
@@ -351,7 +377,8 @@ async function ensureServices(strict: boolean): Promise<void> {
 				}
 
 				// --- Valkey -----------------------------------------------------
-				if (!valkeyReady()) {
+				// Usually already spawned above, in parallel with PostgreSQL.
+				if (!valkeySpawnedEarly && !valkeyReady()) {
 					log('no Valkey on the shared socket; starting one')
 					rmSync(valkeySocket, { force: true })
 					start('valkey-server', [
@@ -366,14 +393,14 @@ async function ensureServices(strict: boolean): Promise<void> {
 						'--save', '300', '1',
 					])
 					valkeyStarted = true
-
-					for (let i = 0; i < 120 && !valkeyReady(); i++) {
-						await new Promise(resolve => setTimeout(resolve, 250))
-					}
-					if (!valkeyReady()) throw new Error('Valkey did not become ready on the shared socket')
-				} else {
+				} else if (!valkeySpawnedEarly) {
 					log('reusing the Valkey already on the shared socket')
 				}
+
+				for (let i = 0; i < 600 && !valkeyReady(); i++) {
+					await new Promise(resolve => setTimeout(resolve, 50))
+				}
+				if (!valkeyReady()) throw new Error('Valkey did not become ready on the shared socket')
 
 				log('PostgreSQL and Valkey are ready')
 			} finally {
@@ -432,21 +459,72 @@ process.env.MISSKEY_FILES_DIR = filesDir
 
 if (!cluster.isWorker) {
 	// --- Misskey schema ---------------------------------------------------
-	backendRequire('reflect-metadata')
+	// Fast path: with an up-to-date database, TypeORM initialize +
+	// runMigrations still costs ~1.9s of every cold start (measured in
+	// the VM) only to report "0 applied". Skip it when the database
+	// itself proves the shipped migrations are all present: a stamp
+	// written after the last full migration records the shipped file
+	// list hash plus a fingerprint (count + md5 of migration names)
+	// read back from the database. Any mismatch falls through to the
+	// full migration run and rewrites the stamp.
+	const migrationsStamp = join(serviceRoot, 'migrations-stamp.json')
 
-	log('running Misskey migrations')
-	const migrationCwd = process.cwd()
-	try {
-		process.chdir(backendDir)
-		const { default: dataSource } = await import(join(backendDir, 'ormconfig.js'))
-		await dataSource.initialize()
-		const applied = await dataSource.runMigrations()
-		log(`migrations applied: ${applied.length}`)
-		await dataSource.destroy()
-	} catch (error) {
-		fail(`migration failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
-	} finally {
-		process.chdir(migrationCwd)
+	const shippedMigrationsHash = (): string =>
+		createHash('sha256')
+			.update(readdirSync(join(backendDir, 'migration')).filter(name => name.endsWith('.js')).sort().join('\n'))
+			.digest('hex')
+
+	const dbMigrationFingerprint = (): string | null => {
+		const result = spawnSync(bin('psql'), [
+			'-h', pgSocket, '-p', '5432', '-U', 'misskey', '-d', 'misskey_dopame',
+			'-tAc', "SELECT count(*) || '|' || coalesce(md5(string_agg(name, ',' ORDER BY name)), 'empty') FROM migrations",
+		], { encoding: 'utf8', env: serviceEnv() })
+		if (result.status !== 0) return null
+		const out = (result.stdout ?? '').trim()
+		return /^\d+\|[0-9a-f]{32}$/.test(out) ? out : null
+	}
+
+	const migrationsUpToDate = (): boolean => {
+		try {
+			const stamp = JSON.parse(readFileSync(migrationsStamp, 'utf8')) as { filesHash?: string, fingerprint?: string }
+			if (stamp.filesHash !== shippedMigrationsHash() || !stamp.fingerprint) return false
+			return dbMigrationFingerprint() === stamp.fingerprint
+		} catch {
+			return false
+		}
+	}
+
+	const writeMigrationsStamp = (): void => {
+		try {
+			const fingerprint = dbMigrationFingerprint()
+			if (fingerprint == null) return
+			writeFileSync(migrationsStamp, JSON.stringify({ filesHash: shippedMigrationsHash(), fingerprint }))
+		} catch {
+			// The stamp is only an optimization; failing to write it just
+			// means a full migration check on the next start.
+		}
+	}
+
+	if (migrationsUpToDate()) {
+		log('migrations already applied (verified against the database); skipping TypeORM migration check')
+	} else {
+		backendRequire('reflect-metadata')
+
+		log('running Misskey migrations')
+		const migrationCwd = process.cwd()
+		try {
+			process.chdir(backendDir)
+			const { default: dataSource } = await import(join(backendDir, 'ormconfig.js'))
+			await dataSource.initialize()
+			const applied = await dataSource.runMigrations()
+			log(`migrations applied: ${applied.length}`)
+			await dataSource.destroy()
+		} catch (error) {
+			fail(`migration failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+		} finally {
+			process.chdir(migrationCwd)
+		}
+		writeMigrationsStamp()
 	}
 
 	startWatchdog()
@@ -461,5 +539,71 @@ process.chdir(data)
 if (cluster.isPrimary && typeof cluster.setupPrimary === 'function') {
 	cluster.setupPrimary({ exec: entry })
 }
+
+// First-hit warmup: measured in the VM, the first authenticated calls
+// after a cold start cost 150-270ms (route JIT + connection-pool warm-up)
+// against ~10ms steady state. Fire a few representative requests at the
+// worker over its Unix socket as soon as it listens, in the background,
+// so the page's first timeline load does not pay that cost. Unauthenticated
+// requests (401) still warm the middleware and handler path; failures are
+// ignored.
+function warmupBackend(): void {
+	const socketsDir = process.env.ACDE_APP_SOCKETS
+	if (!socketsDir) return
+	const socketPath = join(socketsDir, '3000.sock')
+	const requestOnce = (method: string, path: string, body?: string): Promise<number> =>
+		new Promise((resolve) => {
+			const req = httpRequest(
+				{
+					socketPath,
+					path,
+					method,
+					headers: body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {},
+				},
+				(res) => {
+					res.resume()
+					res.on('end', () => resolve(res.statusCode ?? 0))
+				},
+			)
+			req.on('error', () => resolve(0))
+			req.setTimeout(10_000, () => {
+				req.destroy()
+				resolve(0)
+			})
+			if (body) req.write(body)
+			req.end()
+		})
+
+	void (async () => {
+		const deadline = Date.now() + 60_000
+		let ready = false
+		while (!ready && Date.now() < deadline) {
+			if (existsSync(socketPath)) {
+				ready = (await requestOnce('POST', '/api/meta', '{}')) === 200
+			}
+			if (!ready) await new Promise(resolve => setTimeout(resolve, 200))
+		}
+		if (!ready) return
+		const startedAt = Date.now()
+		const paths: Array<[string, string, string?]> = [
+			['POST', '/api/meta', '{}'],
+			['GET', '/'],
+			['POST', '/api/i/registry/get-all', '{}'],
+			['GET', '/api/emojis'],
+			['POST', '/api/notes/timeline', '{"limit":1}'],
+			['POST', '/api/i/notifications-grouped', '{}'],
+		]
+		let count = 0
+		for (let round = 0; round < 2; round++) {
+			for (const [method, path, body] of paths) {
+				await requestOnce(method, path, body)
+				count++
+			}
+		}
+		log(`backend warmup: ${count} requests in ${Date.now() - startedAt}ms`)
+	})()
+}
+
+warmupBackend()
 
 await import(entry)

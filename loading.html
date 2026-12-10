@@ -30,7 +30,7 @@
         return new Promise(function (resolve) {
           var settled = false;
           function done(v) { if (!settled) { settled = true; resolve(v); } }
-          var timer = setTimeout(function () { done(false); }, 2500);
+          var timer = setTimeout(function () { done(false); }, 1500);
           try {
             fetch('/api/meta', {
               method: 'POST',
@@ -60,7 +60,7 @@
             location.replace('/');
             return;
           }
-          await sleep(700);
+          await sleep(200);
         }
       })();
     })();

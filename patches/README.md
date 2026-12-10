@@ -22,3 +22,9 @@
 2. `0003-ffmpeg-path.patch`：如果核心功能需要视频，配置/环境变量指向随包 ffmpeg；不需要就不加。
 
 每个补丁只做一件事，提交信息写清“改了什么、为什么”。
+
+### `perf-css-merge.py`（性能，2026-12-10，非 upstream 源码补丁）
+
+- **改了什么**：打包期把 `runtime/upstream/built/_frontend_vite_` 的 268 个 CSS 合并为 `assets/dopame-all.css`，并改写 240 个 JS chunk 的 Vite 预加载依赖数组（首个 CSS 项换成合并文件、其余 CSS 项删除）；manifest 的 css 列表同步指向合并文件。原 CSS 文件保留作兜底。运行：`python3 patches/perf-css-merge.py`（仓库根目录，幂等）。
+- **为什么**：时间线页冷载荷要发 32 个样式表，Dopame VM 实测每个约 80ms（与大小无关），而全部 CSS 解析只要约 60ms。合并后样式表请求 32→1。
+- **验证**：改写后的 240 个 JS 全部通过 `node --check`；1209 镜像上时间线/设置页渲染正常、actions 全过、控制台错误为 0。FCP 未见显著变化（瓶颈在 JS chunk 波次），收益是请求数与冷态调度开销下降。测量见工作区 METRICS.md「六、性能评测」。
