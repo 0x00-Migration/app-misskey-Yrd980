@@ -32,11 +32,18 @@ async function api(endpoint, body) {
 		throw err;
 	}
 
-	const res = await fetch(`/api/${endpoint}`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ i: token, ...body }),
-	});
+	let res;
+	try {
+		res = await fetch(`/api/${endpoint}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ i: token, ...body }),
+		});
+	} catch {
+		const err = new Error('Could not reach the Misskey backend.');
+		err.code = 'network_error';
+		throw err;
+	}
 
 	const data = await res.json().catch(() => null);
 	if (!res.ok) {
@@ -61,6 +68,16 @@ function fail(err) {
 	};
 }
 
+function requireArgs(args) {
+	if (args == null) return {};
+	if (typeof args !== 'object' || Array.isArray(args)) {
+		const err = new Error('Arguments must be a JSON object.');
+		err.code = 'invalid_args';
+		throw err;
+	}
+	return args;
+}
+
 function requireText(text) {
 	if (typeof text !== 'string' || text.trim().length === 0) {
 		const err = new Error('`text` must be a non-empty string.');
@@ -70,10 +87,37 @@ function requireText(text) {
 	return text;
 }
 
+function requireId(value, name, code) {
+	if (typeof value !== 'string' || value.trim().length === 0) {
+		const err = new Error(`\`${name}\` must be a non-empty string.`);
+		err.code = code;
+		throw err;
+	}
+	return value.trim();
+}
+
+const VISIBILITIES = new Set(['public', 'home', 'followers']);
+
+function requireVisibility(value) {
+	if (value == null) return 'public';
+	if (typeof value !== 'string' || !VISIBILITIES.has(value)) {
+		const err = new Error('`visibility` must be one of public, home, followers.');
+		err.code = 'invalid_visibility';
+		throw err;
+	}
+	return value;
+}
+
 actions.handle('create_note', async (args) => {
 	try {
-		const text = requireText(args && args.text);
-		const visibility = typeof args.visibility === 'string' ? args.visibility : 'public';
+		args = requireArgs(args);
+		const text = requireText(args.text);
+		const visibility = requireVisibility(args.visibility);
+		if (args.cw != null && typeof args.cw !== 'string') {
+			const err = new Error('`cw` must be a string when provided.');
+			err.code = 'invalid_cw';
+			throw err;
+		}
 		const cw = typeof args.cw === 'string' && args.cw.length > 0 ? args.cw : null;
 		const res = await api('notes/create', { text, visibility, cw });
 		const note = res.createdNote;
@@ -85,14 +129,10 @@ actions.handle('create_note', async (args) => {
 
 actions.handle('reply_note', async (args) => {
 	try {
-		const text = requireText(args && args.text);
-		const noteId = typeof args.noteId === 'string' ? args.noteId : '';
-		if (noteId.length === 0) {
-			const err = new Error('`noteId` must be a non-empty string.');
-			err.code = 'invalid_note_id';
-			throw err;
-		}
-		const visibility = typeof args.visibility === 'string' ? args.visibility : 'public';
+		args = requireArgs(args);
+		const text = requireText(args.text);
+		const noteId = requireId(args.noteId, 'noteId', 'invalid_note_id');
+		const visibility = requireVisibility(args.visibility);
 		const res = await api('notes/create', { text, visibility, replyId: noteId });
 		const note = res.createdNote;
 		return ok({ id: note.id, text: note.text, replyId: note.replyId, createdAt: note.createdAt });
@@ -103,13 +143,14 @@ actions.handle('reply_note', async (args) => {
 
 actions.handle('react_note', async (args) => {
 	try {
-		const noteId = typeof args.noteId === 'string' ? args.noteId : '';
-		if (noteId.length === 0) {
-			const err = new Error('`noteId` must be a non-empty string.');
-			err.code = 'invalid_note_id';
+		args = requireArgs(args);
+		const noteId = requireId(args.noteId, 'noteId', 'invalid_note_id');
+		if (typeof args.reaction !== 'string' || args.reaction.trim().length === 0) {
+			const err = new Error('`reaction` must be a non-empty string.');
+			err.code = 'invalid_reaction';
 			throw err;
 		}
-		const reaction = typeof args.reaction === 'string' && args.reaction.length > 0 ? args.reaction : '👍';
+		const reaction = args.reaction.trim();
 		await api('notes/reactions/create', { noteId, reaction });
 		return ok({ noteId, reaction });
 	} catch (err) {
@@ -119,13 +160,19 @@ actions.handle('react_note', async (args) => {
 
 actions.handle('follow_user', async (args) => {
 	try {
+		args = requireArgs(args);
 		const username = typeof args.username === 'string' ? args.username.trim() : '';
-		if (username.length === 0) {
-			const err = new Error('`username` must be a non-empty string.');
+		if (username.length === 0 || /\s/.test(username)) {
+			const err = new Error('`username` must be a non-empty username without spaces.');
 			err.code = 'invalid_username';
 			throw err;
 		}
-		const host = typeof args.host === 'string' && args.host.length > 0 ? args.host : null;
+		if (args.host != null && typeof args.host !== 'string') {
+			const err = new Error('`host` must be a string when provided.');
+			err.code = 'invalid_host';
+			throw err;
+		}
+		const host = typeof args.host === 'string' && args.host.trim().length > 0 ? args.host.trim() : null;
 		const user = await api('users/show', { username, host });
 		await api('following/create', { userId: user.id });
 		return ok({ id: user.id, username: user.username, host: user.host, name: user.name });
@@ -136,18 +183,28 @@ actions.handle('follow_user', async (args) => {
 
 actions.handle('get_timeline', async (args) => {
 	try {
-		const requested = Number(args && args.limit);
-		const limit = Number.isInteger(requested) ? Math.min(Math.max(requested, 1), 50) : 10;
+		args = requireArgs(args);
+		let limit = 10;
+		if (args.limit !== undefined) {
+			if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50) {
+				const err = new Error('`limit` must be an integer between 1 and 50.');
+				err.code = 'invalid_limit';
+				throw err;
+			}
+			limit = args.limit;
+		}
 		const notes = await api('notes/timeline', { limit });
-		return ok(notes.map(note => ({
-			id: note.id,
-			text: note.text,
-			cw: note.cw,
-			createdAt: note.createdAt,
-			username: note.user && note.user.username,
-			name: note.user && note.user.name,
-			reactions: note.reactions,
-		})));
+		return ok({
+			notes: notes.map(note => ({
+				id: note.id,
+				text: note.text,
+				cw: note.cw,
+				createdAt: note.createdAt,
+				username: note.user && note.user.username,
+				name: note.user && note.user.name,
+				reactions: note.reactions || {},
+			})),
+		});
 	} catch (err) {
 		return fail(err);
 	}
@@ -168,6 +225,165 @@ actions.handle('open_window', async () => {
 	}
 });
 
+// --- External links -------------------------------------------------------
+// Dopame OS opens http(s) links of other origins and mailto: links with the
+// system's default handler (openFiles capability) instead of navigating this
+// window away. Same-origin links are left to Misskey's SPA router.
+(function installExternalLinks() {
+	const nativeOpen = window.open;
+	function externalUrl(href) {
+		try {
+			const url = new URL(String(href), location.href);
+			if (url.protocol === 'mailto:') return url.href;
+			if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== location.origin) return url.href;
+		} catch {
+			// not a URL
+		}
+		return null;
+	}
+	function openOutside(url) {
+		Promise.resolve()
+			.then(() => open({ kind: 'open-link', url }))
+			.catch((err) => {
+				console.warn('[dopame] could not open link ' + url + ': ' + (err && err.message));
+				try {
+					nativeOpen.call(window, url, '_blank');
+				} catch (e) {
+					console.warn('[dopame] window.open failed: ' + (e && e.message));
+				}
+			});
+	}
+	function onLinkClick(button) {
+		return function (event) {
+			if (event.defaultPrevented || event.button !== button) return;
+			if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+			const a = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+			if (!a || a.hasAttribute('download')) return;
+			const url = externalUrl(a.href);
+			if (!url) return;
+			event.preventDefault();
+			openOutside(url);
+		};
+	}
+	document.addEventListener('click', onLinkClick(0));
+	document.addEventListener('auxclick', onLinkClick(1));
+	window.open = function (url, ...rest) {
+		const external = url ? externalUrl(url) : null;
+		if (!external) return nativeOpen.apply(window, [url, ...rest]);
+		openOutside(external);
+		return null;
+	};
+})();
+
+// --- Chart data cache & accessible canvas summaries ----------------------
+// Chart.js keeps its instances private; cache the JSON responses the admin
+// charts fetch so each canvas can get a readable aria-label with real numbers.
+const chartData = (window.__dopameChartData = window.__dopameChartData || {});
+(function interceptChartFetch() {
+	if (window.__dopameFetchPatched) return;
+	window.__dopameFetchPatched = true;
+	const original = window.fetch.bind(window);
+	window.fetch = function (input, init) {
+		return original(input, init).then((res) => {
+			try {
+				const raw = typeof input === 'string' ? input : (input && input.url) || '';
+				const url = new URL(raw, location.href);
+				const path = url.pathname + url.search;
+				let key = null;
+				if (path.startsWith('/api/charts/active-users')) key = 'activeUsers';
+				else if (path.startsWith('/api/charts/ap-request')) key = 'apRequest';
+				else if (path.startsWith('/api/charts/federation')) key = 'federation';
+				else if (path.startsWith('/api/charts/notes')) key = 'notes';
+				else if (path.startsWith('/api/charts/users')) key = 'users';
+				else if (path.startsWith('/api/retention')) key = 'retention';
+				else if (path.startsWith('/api/stats')) key = 'stats';
+				if (key && res && res.ok && typeof res.clone === 'function') {
+					res.clone().json().then((data) => {
+						chartData[key] = data;
+						scheduleLabels();
+					}).catch(() => {});
+				}
+			} catch {
+				// never interfere with app requests
+			}
+			return res;
+		});
+	};
+})();
+
+function lastValue(values) {
+	if (!Array.isArray(values) || values.length === 0) return 0;
+	const v = values[values.length - 1];
+	return typeof v === 'number' ? v : 0;
+}
+
+function chartDescription(title) {
+	const t = (title || '').trim();
+	const active = chartData.activeUsers;
+	const retention = chartData.retention;
+	const ap = chartData.apRequest;
+	const federation = chartData.federation;
+	if (/^Heatmap$/i.test(t) || /热力图/.test(t)) {
+		const values = active && Array.isArray(active.readWrite) ? active.readWrite : [];
+		if (values.length === 0) return '活跃用户热力图：暂无数据';
+		const max = Math.max(...values.map((v) => Number(v) || 0));
+		const total = values.reduce((sum, v) => sum + (Number(v) || 0), 0);
+		return `活跃用户热力图：${values.length} 天数据，最近一天 ${lastValue(values)}，峰值 ${max}，合计 ${total}`;
+	}
+	if (/Active users/i.test(t)) {
+		const values = active && Array.isArray(active.readWrite) ? active.readWrite : [];
+		if (values.length === 0) return '活跃用户折线图：暂无数据';
+		const max = Math.max(...values.map((v) => Number(v) || 0));
+		return `活跃用户折线图：${values.length} 天数据，最近一天 ${lastValue(values)}，峰值 ${max}`;
+	}
+	if (/Retention/i.test(t)) {
+		if (!Array.isArray(retention) || retention.length === 0) return '留存率图表：暂无数据';
+		const first = retention[0];
+		const users = first && typeof first.users === 'number' ? first.users : 0;
+		const days = retention.length;
+		return `留存率图表：${days} 天队列，首个队列 ${users} 名用户`;
+	}
+	if (/Ap requests/i.test(t)) {
+		if (!ap) return 'ActivityPub 请求图表：暂无数据';
+		return `ActivityPub 请求图表：最近一天入站 ${lastValue(ap.inboxReceived)}，投递成功 ${lastValue(ap.deliverSucceeded)}，投递失败 ${lastValue(ap.deliverFailed)}`;
+	}
+	if (/Federation/i.test(t)) {
+		if (!federation) return '联邦图表：暂无数据';
+		return `联邦图表：最近一天订阅 ${lastValue(federation.sub)}，发布 ${lastValue(federation.pub)}`;
+	}
+	if (!t) return '统计图表';
+	if (/queue/i.test(t)) return `${t} 队列状态图表`;
+	return `${t} 图表`;
+}
+
+function labelCanvases(root) {
+	for (const canvas of root.querySelectorAll('canvas')) {
+		if (canvas.width < 100 || canvas.height < 40) continue;
+		let title = '';
+		const item = canvas.closest('.item');
+		if (item) {
+			const head = item.querySelector('header, h1, h2, h3, h4, [class*="header"], [class*="title"]');
+			if (head) title = (head.innerText || '').trim().split('\n')[0].slice(0, 40);
+			if (!title) title = (item.innerText || '').trim().split('\n')[0].slice(0, 40);
+		}
+		if (!title) {
+			let node = canvas.parentElement;
+			for (let depth = 0; depth < 7 && !title && node; depth++) {
+				const head = node.querySelector(':scope > header, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > [class*="header"], :scope > [class*="title"]');
+				if (head) title = (head.innerText || '').trim().split('\n')[0].slice(0, 40);
+				if (!title) {
+					const lines = (node.innerText || '').trim().split('\n').map((s) => s.trim()).filter(Boolean);
+					if (lines.length > 0) title = lines[0].slice(0, 40);
+				}
+				node = node.parentElement;
+			}
+		}
+		const label = chartDescription(title);
+		canvas.setAttribute('role', 'img');
+		if (canvas.getAttribute('aria-label') !== label) canvas.setAttribute('aria-label', label);
+	}
+}
+
 // --- Semantic labels -----------------------------------------------------
 // Misskey renders many icon-only buttons as <i class="ti ti-..."> without an
 // accessible name. The Dopame semantic tree needs a name for each control, so
@@ -176,8 +392,8 @@ actions.handle('open_window', async () => {
 const ICON_LABELS = {
 	'ti-arrow-back-up': '回复',
 	'ti-repeat': '转发',
-	'ti-plus': '添加回应',
-	'ti-minus': '移除回应',
+	'ti-plus': '添加',
+	'ti-minus': '移除',
 	'ti-dots': '更多操作',
 	'ti-refresh': '刷新',
 	'ti-bolt': '快捷操作',
@@ -285,10 +501,13 @@ const ICON_LABELS = {
 	'ti-pencil-plus': '新建',
 	'ti-chevron-left-right': '调整',
 	'ti-hash-plus': '新建频道',
-	// Added 2026-12-11 from evaluate harness button-context audit: ti-* icons
-	// inside button/link elements in .vue templates that had no mapping.
-	// (ti-device-tv and ti-grid-dots already exist above with contextual
-	// labels, so they are not repeated here.)
+	'ti-photo-plus': '上传图片',
+	'ti-cloud-download': '从网盘选择文件',
+	'ti-chart-arrows': '投票',
+	'ti-mood-happy': '表情',
+	'ti-plug': '插件',
+	'ti-mood-sad': '表情',
+	'ti-file-upload': '上传文件',
 	'ti-arrow-down-left': '左下箭头',
 	'ti-arrow-down-right': '右下箭头',
 	'ti-arrow-up-left': '左上箭头',
@@ -303,9 +522,7 @@ const ICON_LABELS = {
 	'ti-calendar-x': '取消日程',
 	'ti-camera-rotate': '旋转相机',
 	'ti-caret-down': '下拉',
-	'ti-chart-arrows': '趋势图表',
 	'ti-circle-arrow-up': '向上箭头',
-	'ti-cloud-download': '云端下载',
 	'ti-corner-up-left': '左上回转',
 	'ti-corner-up-right': '右上回转',
 	'ti-crop-landscape': '横向裁剪',
@@ -321,15 +538,84 @@ const ICON_LABELS = {
 	'ti-hourglass-empty': '等待中',
 	'ti-lock-open': '解锁',
 	'ti-menu-2': '菜单',
-	'ti-mood-happy': '开心表情',
-	'ti-photo-plus': '添加图片',
 	'ti-picture-in-picture': '画中画',
 	'ti-player-stop': '停止',
 	'ti-player-track-next': '下一个',
 	'ti-rocket-off': '火箭（关闭）',
 	'ti-user-circle': '用户头像',
 	'ti-volume-3': '音量调大',
+
 };
+
+
+function labelInputs(root) {
+	for (const el of root.querySelectorAll('input, textarea, select')) {
+		const type = (el.getAttribute('type') || '').toLowerCase();
+		if (type === 'hidden' || type === 'file' || type === 'checkbox' || type === 'radio' || type === 'submit' || type === 'button') continue;
+		if (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.getAttribute('aria-labelledby')) continue;
+		if (el.labels && el.labels.length > 0) continue;
+		let name = '';
+		let node = el.parentElement;
+		for (let depth = 0; depth < 4 && !name && node && node.parentElement; depth++) {
+			const parent = node.parentElement;
+			for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+				const text = (sib.innerText || '').trim().split('\n').map((s) => s.trim()).find(Boolean);
+				if (text && text.length <= 40 && !/[。！？!?]$/.test(text)) { name = text; break; }
+			}
+			node = parent;
+		}
+		if (!name && el.id) {
+			const lab = root.querySelector('label[for="' + el.id + '"]');
+			if (lab) name = (lab.innerText || '').trim();
+		}
+		if (!name) {
+			const scope = el.closest('form, [role="search"], [role="dialog"], section, main');
+			const scopeText = scope ? (scope.innerText || '').slice(0, 300) : '';
+			if (type === 'search' || /搜索|检索|search/i.test(scopeText)) name = '搜索内容';
+			else if (type === 'password') name = '密码';
+			else if (type === 'email') name = '电子邮件';
+			else if (type === 'url') name = '链接地址';
+			else if (type === 'number') name = '数字输入';
+			else if (el.tagName === 'TEXTAREA') name = '文本输入';
+			else if (el.tagName === 'SELECT') name = '选择项';
+			else name = '文本输入';
+		}
+		el.setAttribute('aria-label', name);
+	}
+}
+
+function iconContextLabel(el, cls) {
+	const path = location.pathname;
+	if (cls === 'ti-plus' || cls === 'ti-minus') {
+		const verb = cls === 'ti-plus' ? '添加' : '移除';
+		if (path === '/admin/users') {
+			const parent = el.parentElement;
+			if (parent) {
+				const buttons = Array.from(parent.querySelectorAll(':scope > button'));
+				const idx = buttons.indexOf(el);
+				if (idx >= 0 && buttons.length === 3) return ['搜索用户', '添加用户', '查找用户'][idx];
+			}
+			return `${verb}用户`;
+		}
+		if (path.startsWith('/admin/emoji')) return `${verb}表情符号`;
+		if (path.startsWith('/admin/announcements')) return `${verb}公告`;
+		if (path.startsWith('/admin/relays')) return `${verb}中继`;
+		if (path.startsWith('/admin/roles')) return `${verb}角色`;
+		if (path.startsWith('/admin/')) return verb;
+		const noteContext = el.closest('[class*="reaction"], [class*="Reaction"], [class*="emoji"], [class*="note"], [class*="Note"]');
+		if (noteContext) return cls === 'ti-plus' ? '添加回应' : '移除回应';
+		return verb;
+	}
+	if (cls === 'ti-search' && path === '/admin/users') {
+		const parent = el.parentElement;
+		if (parent) {
+			const buttons = Array.from(parent.querySelectorAll(':scope > button'));
+			const idx = buttons.indexOf(el);
+			if (idx >= 0 && buttons.length === 3) return ['搜索用户', '添加用户', '查找用户'][idx];
+		}
+	}
+	return null;
+}
 
 function labelIcons(root) {
 	for (const el of root.querySelectorAll('button, [role="button"], a[href]')) {
@@ -341,12 +627,14 @@ function labelIcons(root) {
 		const icon = el.querySelector('i[class*="ti-"]');
 		if (!icon) continue;
 		const cls = Array.from(icon.classList).find((c) => c.startsWith('ti-') && c !== 'ti-fw');
-		if (cls && ICON_LABELS[cls]) el.setAttribute('aria-label', ICON_LABELS[cls]);
+		if (cls) el.setAttribute('aria-label', iconContextLabel(el, cls) || ICON_LABELS[cls] || cls.replace(/^ti-/, '').replace(/-/g, ' '));
 	}
 	for (const img of root.querySelectorAll('button img[alt=""]')) {
 		const btn = img.closest('button');
-		if (btn && !btn.getAttribute('aria-label')) btn.setAttribute('aria-label', '服务器首页');
+		if (btn && !btn.getAttribute('aria-label') && !btn.closest('menu, [role="menu"], [role="menuitem"]') && !(btn.innerText || '').trim()) btn.setAttribute('aria-label', '服务器首页');
 	}
+	labelInputs(root);
+	labelCanvases(root);
 }
 
 let labelScheduled = false;

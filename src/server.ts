@@ -2,8 +2,9 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import cluster from 'node:cluster'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
+import { createServer, request as httpRequest, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
+import { connect as netConnect } from 'node:net'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -42,6 +43,115 @@ const runtimeLib = join(appRoot, 'runtime', 'lib')
 
 if (!existsSync(entry)) {
 	fail(`Misskey entry not found: ${entry}. Build upstream first (pnpm build).`)
+}
+
+// --- Early front door ------------------------------------------------------
+// The gate page polls /__dopame_ready as soon as the window opens. If the
+// public port were only opened by Misskey itself, every early fetch would fail
+// (or wait for the runtime's 10 s timeout) while PostgreSQL/Valkey and
+// Misskey start. Instead the adapter binds the public port immediately and
+// answers the readiness probe; once the real server listens on an internal
+// port (3100), HTTP and WebSocket traffic is forwarded to it in-process.
+const publicPort = 3000
+const upstreamPort = 3100
+const appSocketsDir = process.env.ACDE_APP_SOCKETS
+const upstreamSocketPath = appSocketsDir ? join(appSocketsDir, `${upstreamPort}.sock`) : null
+let frontDoorReady = false
+let frontDoorServer: ReturnType<typeof createServer> | null = null
+
+function upstreamTarget(): { socketPath?: string; host?: string; port?: number } {
+	if (upstreamSocketPath) return { socketPath: upstreamSocketPath }
+	return { host: '127.0.0.1', port: upstreamPort }
+}
+
+function startFrontDoor(): void {
+	if (frontDoorServer) return
+	const server = createServer((req, res: ServerResponse) => {
+		const url = req.url ?? '/'
+		if (url === '/__dopame_ready' || url.startsWith('/__dopame_ready?')) {
+			const body = JSON.stringify({ ready: frontDoorReady })
+			res.writeHead(200, {
+				'content-type': 'application/json; charset=utf-8',
+				'cache-control': 'no-store',
+				'content-length': String(Buffer.byteLength(body)),
+			})
+			res.end(body)
+			return
+		}
+		if (!frontDoorReady) {
+			const accept = String(req.headers.accept ?? '')
+			if (req.method === 'GET' && accept.includes('text/html')) {
+				// A page reload or navigation while the backend is restarting:
+				// send the document back to the static gate page instead of an
+				// error body. It waits for /__dopame_ready and opens the app.
+				res.writeHead(302, {
+					location: '/app/misskey/loading.html',
+					'cache-control': 'no-store',
+				})
+				res.end()
+				return
+			}
+			res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+			res.end('{"error":"starting"}')
+			return
+		}
+		const headers = { ...req.headers }
+		delete headers.connection
+		delete headers['keep-alive']
+		delete headers['proxy-connection']
+		const upstreamReq = httpRequest(
+			{ ...upstreamTarget(), method: req.method, path: url, headers },
+			(upstreamRes) => {
+				res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.statusMessage, upstreamRes.headers)
+				upstreamRes.pipe(res)
+			},
+		)
+		upstreamReq.on('error', (error) => {
+			if (!res.headersSent) {
+				res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' })
+				res.end(JSON.stringify({ error: 'bad_gateway', message: error.message }))
+			} else {
+				res.destroy()
+			}
+		})
+		res.on('close', () => {
+			if (!res.writableFinished) upstreamReq.destroy()
+		})
+		req.on('error', () => upstreamReq.destroy())
+		req.pipe(upstreamReq)
+	})
+
+	server.on('upgrade', (req, socket, head) => {
+		if (!frontDoorReady) {
+			socket.destroy()
+			return
+		}
+		const upstream = upstreamSocketPath
+			? netConnect({ path: upstreamSocketPath })
+			: netConnect({ host: '127.0.0.1', port: upstreamPort })
+		const onError = () => {
+			socket.destroy()
+			upstream.destroy()
+		}
+		upstream.on('error', onError)
+		socket.on('error', onError)
+		upstream.on('connect', () => {
+			const lines = [`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/${req.httpVersion}`]
+			for (let i = 0; i < req.rawHeaders.length; i += 2) {
+				lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`)
+			}
+			upstream.write(lines.join('\r\n') + '\r\n\r\n')
+			if (head && head.length > 0) upstream.write(head)
+			upstream.pipe(socket)
+			socket.pipe(upstream)
+		})
+	})
+
+	server.on('error', (error) => {
+		log(`front door error: ${error instanceof Error ? error.message : String(error)}`)
+	})
+	server.listen(publicPort, () => log(`front door listening on ${publicPort}`))
+	frontDoorServer = server
 }
 
 const serviceRoot = join(data, 'services')
@@ -345,6 +455,14 @@ async function ensureServices(strict: boolean): Promise<void> {
 						}
 					}
 
+					// A previous instance killed with its window can leave a
+					// stale socket lock naming a PID that a new sandbox reused
+					// (e.g. our own valkey child): PostgreSQL then refuses to
+					// start with "Is another postmaster using socket file".
+					// No live postmaster owns the directory at this point.
+					rmSync(join(pgSocket, '.s.PGSQL.5432'), { force: true })
+					rmSync(join(pgSocket, '.s.PGSQL.5432.lock'), { force: true })
+
 					start('postgres', [
 						'-D', pgData,
 						'-p', '5432',
@@ -460,6 +578,7 @@ function startWatchdog(): void {
 // unavailable, the worker runs this adapter again and skips this block, then
 // imports Misskey's entry below.
 if (!cluster.isWorker) {
+	startFrontDoor()
 	try {
 		await ensureServices(true)
 	} catch (error) {
@@ -476,7 +595,10 @@ if (!cluster.isWorker) {
 	const template = yaml.load(readFileSync(join(appRoot, 'config', 'default.yml'), 'utf8'))
 	template.db = { ...(template.db ?? {}), host: pgSocket, port: 5432 }
 	template.redis = { path: valkeySocket }
+	template.port = upstreamPort
 	template.clusterLimit = 1
+	// All requests come from the local app page over the runtime's unix socket.
+	template.enableIpRateLimit = false
 	writeFileSync(configFile, yaml.dump(template, { lineWidth: 1000, noRefs: true }))
 }
 
@@ -577,7 +699,7 @@ if (cluster.isPrimary && typeof cluster.setupPrimary === 'function') {
 function warmupBackend(): void {
 	const socketsDir = process.env.ACDE_APP_SOCKETS
 	if (!socketsDir) return
-	const socketPath = join(socketsDir, '3000.sock')
+	const socketPath = join(socketsDir, `${upstreamPort}.sock`)
 	const requestOnce = (method: string, path: string, body?: string): Promise<number> =>
 		new Promise((resolve) => {
 			const req = httpRequest(
@@ -608,9 +730,11 @@ function warmupBackend(): void {
 			if (existsSync(socketPath)) {
 				ready = (await requestOnce('POST', '/api/meta', '{}')) === 200
 			}
-			if (!ready) await new Promise(resolve => setTimeout(resolve, 200))
+			if (!ready) await new Promise(resolve => setTimeout(resolve, 100))
 		}
 		if (!ready) return
+		frontDoorReady = true
+		log('front door is ready; forwarding to Misskey')
 		const startedAt = Date.now()
 		const paths: Array<[string, string, string?]> = [
 			['POST', '/api/meta', '{}'],

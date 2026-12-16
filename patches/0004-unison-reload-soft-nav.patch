@@ -1,14 +1,18 @@
-Dopame: avoid window.location.reload() in unisonReload.
+Dopame: unisonReload goes through the static loading gate instead of reloading.
 
-In the Dopame runtime a top-level page reload recycles the app backend;
-the document refetch then races the backend restart (~11 s vs the ~10 s
-document fetch timeout) and can strand the page on a "Failed to fetch"
-error page that never recovers. Navigating to '/' loads the SPA document
-from the still-running backend instead, which has the same effect
-(full app state re-initialisation from localStorage) without recycling
-the backend.
+In the Dopame runtime a top-level page reload/re-navigation recycles the app
+backend. With the early front door in src/server.ts, a reloaded document can
+be handed back to the static gate page, which polls /__dopame_ready and then
+opens the app again. Navigating to the static gate first avoids a second
+backend recycle and the window rebuilding black flash after setup/login.
 
-Source change (packages/frontend/src/utility/unison-reload.ts):
+The shipped runtime/upstream chunks are patched by
+patches/apply-runtime-patches.py:
+  * rPC8JM0De-C4tg27DN.js copies: location.reload() / location.href='/' ->
+    location.href='/app/misskey/loading.html'
+  * rPC8JM0De-DnKvCYGn.js copies: reload channel null -> same loading gate
+
+Source change equivalent (packages/frontend/src/utility/unison-reload.ts):
 
 --- a/packages/frontend/src/utility/unison-reload.ts
 +++ b/packages/frontend/src/utility/unison-reload.ts
@@ -19,10 +23,5 @@ Source change (packages/frontend/src/utility/unison-reload.ts):
  	} else {
  		reloadChannel.postMessage(null);
 -		window.location.reload();
-+		window.location.href = '/';
++		window.location.href = '/app/misskey/loading.html';
  	}
-
-The shipped runtime/ build in this repo has the same change applied to
-the compiled chunk (function kt in scripts/rPC8JM0De-C4tg27DN.js):
-window.location.reload() -> window.location.href='/'
-within `(Ot.postMessage(null),window.location.reload())`.

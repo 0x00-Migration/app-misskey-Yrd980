@@ -18,7 +18,8 @@
   "capabilities": {
     "open": [
       "misskey"
-    ]
+    ],
+    "openFiles": true
   },
   "backend": {
     "entry": "src/server.ts",
@@ -45,7 +46,7 @@
               "home",
               "followers"
             ],
-            "description": "Who can see the note."
+            "description": "Who can see the note (default public)."
           },
           "cw": {
             "type": "string",
@@ -54,6 +55,33 @@
         },
         "required": [
           "text"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visibility": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "visibility",
+          "createdAt"
         ],
         "additionalProperties": false
       },
@@ -84,12 +112,42 @@
               "home",
               "followers"
             ],
-            "description": "Who can see the reply."
+            "description": "Who can see the reply (default public)."
           }
         },
         "required": [
           "noteId",
           "text"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replyId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "replyId",
+          "createdAt"
         ],
         "additionalProperties": false
       },
@@ -112,6 +170,22 @@
           "reaction": {
             "type": "string",
             "description": "Emoji or custom emoji reaction, for example 👍 or :misskey:."
+          }
+        },
+        "required": [
+          "noteId",
+          "reaction"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "noteId": {
+            "type": "string"
+          },
+          "reaction": {
+            "type": "string"
           }
         },
         "required": [
@@ -146,6 +220,36 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "host",
+          "name"
+        ],
+        "additionalProperties": false
+      },
       "annotations": {
         "readOnly": false,
         "destructive": false,
@@ -167,6 +271,66 @@
         },
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cw": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "username": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reactions": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "id",
+                "text",
+                "cw",
+                "createdAt",
+                "username",
+                "name",
+                "reactions"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "notes"
+        ],
+        "additionalProperties": false
+      },
       "annotations": {
         "readOnly": true,
         "destructive": false,
@@ -179,6 +343,32 @@
       "inputSchema": {
         "type": "object",
         "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "opened": {
+            "type": "boolean"
+          },
+          "instance": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "opened",
+          "instance",
+          "window"
+        ],
         "additionalProperties": false
       },
       "annotations": {

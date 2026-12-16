@@ -21,49 +21,49 @@
     <p><span class="dot"></span><span id="status" role="status" aria-live="polite">正在启动数据库与服务器…</span></p>
     <p class="hint">首次启动需要初始化 PostgreSQL 并执行迁移，可能需要几十秒；之后启动只需几秒。请稍候，不要重复打开。</p>
   </div>
-  <script type="module" src="/gate-actions.js"></script>
   <script>
     (function () {
       var status = document.getElementById('status');
+      var ready = false;
+      var waiters = [];
+      window.__dopameBusy = 0;
       function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-      function probeOnce() {
-        return new Promise(function (resolve) {
-          var settled = false;
-          function done(v) { if (!settled) { settled = true; resolve(v); } }
-          var timer = setTimeout(function () { done(false); }, 1500);
-          try {
-            fetch('/api/meta', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: '{}',
-              cache: 'no-store',
-            }).then(function (res) {
-              clearTimeout(timer);
-              done(res.ok);
-            }).catch(function () {
-              clearTimeout(timer);
-              done(false);
-            });
-          } catch (e) {
-            clearTimeout(timer);
-            done(false);
-          }
-        });
+      window.__dopameWhenReady = function () {
+        if (ready) return Promise.resolve();
+        return new Promise(function (resolve) { waiters.push(resolve); });
+      };
+      function markReady() {
+        if (ready) return;
+        ready = true;
+        var list = waiters.splice(0);
+        for (var i = 0; i < list.length; i++) list[i]();
+        (async function () {
+          if (status) status.textContent = '启动完成，正在打开…';
+          // An action call may be in flight on this gate page (handlers are
+          // registered here so cold calls work); wait for it to finish.
+          while (window.__dopameBusy > 0) await sleep(200);
+          location.replace('/');
+        })();
       }
       (async function () {
+        // The adapter binds this port immediately and answers /__dopame_ready
+        // with 200 {"ready": false} until Misskey is listening, so there is no
+        // fixed sleep and no failed fetch while the backend starts.
         for (;;) {
-          if (await probeOnce()) {
-            // An action call may be in flight on this gate page (handlers are
-            // registered here so cold calls work); wait for it to finish.
-            if (window.__dopameBusy > 0) { await sleep(300); continue; }
-            if (status) status.textContent = '启动完成，正在打开…';
-            location.replace('/');
-            return;
+          try {
+            var res = await fetch('/__dopame_ready', { cache: 'no-store' });
+            if (res.ok) {
+              var data = await res.json();
+              if (data && data.ready === true) { markReady(); return; }
+            }
+          } catch (e) {
+            // The backend process may still be starting; retry quietly.
           }
           await sleep(200);
         }
       })();
     })();
   </script>
+  <script type="module" src="/gate-actions.js"></script>
 </body>
 </html>
